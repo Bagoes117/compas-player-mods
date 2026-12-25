@@ -1,0 +1,1658 @@
+diff --git a/Makefile b/Makefile
+index 4bedc61..67b13c2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -10,8 +10,8 @@
+ # file-mtime tracking, so two boards sharing one build_target/ would be a
+ # real, silent-corruption hazard without this.
+ BOARD ?= r1
+-ifeq ($(filter $(BOARD),r1 r3proii r3ii_2025 tempotec_v1),)
+-$(error Unknown BOARD '$(BOARD)' -- expected r1, r3proii, r3ii_2025, or tempotec_v1)
++ifeq ($(filter $(BOARD),r1 r3proii r3ii_2025 tempotec_v1 xduoo_x3ii),)
++$(error Unknown BOARD '$(BOARD)' -- expected r1, r3proii, r3ii_2025, tempotec_v1, or xduoo_x3ii)
+ endif
+ BOARD_DEFINE = -DBOARD_$(shell echo $(BOARD) | tr a-z A-Z)
+ 
+@@ -75,7 +75,11 @@ CROSS_STRIP = mipsel-linux-musl-strip
+ # Pass TARGET_CPU_FLAGS=-march=mips1 to rebuild against the old baseline for A/B.
+ # R1/R3 Pro II combined loaders use the pinned CPU flags in their build script;
+ # that script derives strip from CROSS_CC rather than using CROSS_STRIP.
++ifeq ($(BOARD),xduoo_x3ii)
++TARGET_CPU_FLAGS ?= -march=mips32r2 -mabi=32 -mfp32 -mno-odd-spreg -ffp-contract=off -Os
++else
+ TARGET_CPU_FLAGS ?= -march=mips32r2 -mabi=32 -mfp32 -mno-odd-spreg -ffp-contract=off
++endif
+ # Keep the checkout's absolute path out of every target binary (assert/__FILE__ strings and, in
+ # the unstripped files, debug info). GCC 11 in the musl cross toolchain implements
+ # -ffile-prefix-map (debug info, __FILE__ and __BASE_FILE__ together); it changes no code
+diff --git a/lv_conf.h b/lv_conf.h
+index 0e0e487..1440e08 100644
+--- a/lv_conf.h
++++ b/lv_conf.h
+@@ -26,7 +26,11 @@
+  * up to 40-60fps, so raise the ceiling here -- actual throughput is still
+  * bounded by how fast the software renderer can push pixels on this CPU
+  * (no GPU), this just stops LVGL from artificially waiting past that. */
+-#define LV_DEF_REFR_PERIOD 16
++#if defined(BOARD_XDUOO_X3II)
++  #define LV_DEF_REFR_PERIOD 33
++#else
++  #define LV_DEF_REFR_PERIOD 16
++#endif
+ 
+ /* lv_obj_scroll.c's own overscroll-snap-back animation duration, clamped
+  * between these two (distance-scaled via lv_anim_speed_clamped) -- LVGL's
+@@ -151,7 +155,11 @@ uint32_t gui_anim_ms(uint32_t base_ms); /* src/ui/appearance/gui_theme.c */
+    * working sets on a scrolling list). 512 still fits comfortably in this
+    * device's ~19MB available RAM -- see the Makefile's runtime-fixes
+    * comment. */
+-  #define LV_TINY_TTF_CACHE_GLYPH_CNT 512
++  #if defined(BOARD_XDUOO_X3II)
++    #define LV_TINY_TTF_CACHE_GLYPH_CNT 128
++  #else
++    #define LV_TINY_TTF_CACHE_GLYPH_CNT 512
++  #endif
+ #endif
+ 
+ /* Real UI assets (theme2 PNGs from the stock firmware) are loaded from
+@@ -182,7 +190,11 @@ uint32_t gui_anim_ms(uint32_t base_ms); /* src/ui/appearance/gui_theme.c */
+  * so keep this modest -- just enough to hold what's on screen at once (the
+  * drawer's background plus its handful of small icon PNGs), not a
+  * everything-ever-shown cache. */
+-#define LV_CACHE_DEF_SIZE (4 * 1024 * 1024)
++#if defined(BOARD_XDUOO_X3II)
++  #define LV_CACHE_DEF_SIZE (512 * 1024)
++#else
++  #define LV_CACHE_DEF_SIZE (4 * 1024 * 1024)
++#endif
+ 
+ /* Image headers (width, height, format and the decoder that read them) of file
+  * images, keyed by path. Without it every lv_image_set_src(path) opens the
+diff --git a/src/app/main.c b/src/app/main.c
+index 5cef3ce..e472be2 100644
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -778,6 +778,73 @@ static lv_display_t * init_display_and_input(void) {
+     return disp;
+ }
+ #else
++#if defined(BOARD_XDUOO_X3II)
++#include <linux/input.h>
++
++static lv_indev_t * x3ii_keypad_indev = NULL;
++static lv_group_t * x3ii_keypad_group = NULL;
++static int x3ii_keypad_fd = -1;
++static uint32_t x3ii_last_lv_key = 0;
++static bool x3ii_last_key_pressed = false;
++static bool x3ii_transport_mode = false;
++
++lv_group_t * x3ii_get_keypad_group(void) {
++    return x3ii_keypad_group;
++}
++
++/* Call with true on Now Playing so KEY_UP/DOWN/ENTER are handled by hw_buttons.c
++ * as transport controls (Next / Prev / Play-Pause) instead of UI focus moves. */
++void x3ii_set_transport_mode(bool enabled) {
++    x3ii_transport_mode = enabled;
++}
++
++static uint32_t x3ii_map_evdev_to_lv_key(unsigned short code) {
++    switch (code) {
++        case KEY_BACK:  return LV_KEY_ESC;
++        case KEY_MENU:  return LV_KEY_HOME;
++        case KEY_UP:    return x3ii_transport_mode ? 0 : LV_KEY_PREV;
++        case KEY_DOWN:  return x3ii_transport_mode ? 0 : LV_KEY_NEXT;
++        case KEY_ENTER: return x3ii_transport_mode ? 0 : LV_KEY_ENTER;
++        default:        return 0;
++    }
++}
++
++static void x3ii_keypad_read_cb(lv_indev_t * indev, lv_indev_data_t * data) {
++    (void) indev;
++    struct input_event ev;
++    if (x3ii_keypad_fd >= 0) {
++        while (read(x3ii_keypad_fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
++            if (ev.type != EV_KEY) continue;
++            uint32_t lv_key = x3ii_map_evdev_to_lv_key(ev.code);
++            if (!lv_key) continue;
++            x3ii_last_lv_key = lv_key;
++            x3ii_last_key_pressed = (ev.value != 0);
++            break; /* deliver one key transition per read tick */
++        }
++    }
++    data->key = x3ii_last_lv_key;
++    data->state = x3ii_last_key_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
++}
++
++static void init_touch(lv_display_t * disp) {
++    /* xDuoo X3II has no touchscreen; register a physical keypad indev instead. */
++    boot_checkpoint("x3ii keypad setup begin");
++    x3ii_keypad_fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    if (x3ii_keypad_fd < 0) {
++        x3ii_keypad_fd = open("/dev/input/event1", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    }
++    x3ii_keypad_group = lv_group_create();
++    lv_group_set_default(x3ii_keypad_group);
++
++    x3ii_keypad_indev = lv_indev_create();
++    lv_indev_set_type(x3ii_keypad_indev, LV_INDEV_TYPE_KEYPAD);
++    lv_indev_set_read_cb(x3ii_keypad_indev, x3ii_keypad_read_cb);
++    lv_indev_set_group(x3ii_keypad_indev, x3ii_keypad_group);
++    lv_indev_set_display(x3ii_keypad_indev, disp);
++    boot_checkpoint("x3ii keypad setup done");
++    printf("xDuoo X3II LV_INDEV_TYPE_KEYPAD registered (fd=%d).\n", x3ii_keypad_fd);
++}
++#else
+ static void init_touch(lv_display_t * disp) {
+     /* Create Touch Input device via evdev. Auto-detect the touch controller
+      * by name first (works on the R1's Hynitron "hyn_ts"); fall back to
+@@ -809,6 +876,7 @@ static void init_touch(lv_display_t * disp) {
+         fprintf(stderr, "Warning: No touch input device found.\n");
+     }
+ }
++#endif
+ 
+ static lv_display_t * init_display_and_input(void) {
+     printf("Initializing Target Build (Linux Framebuffer and EVDEV touch)...\n");
+diff --git a/src/audio/output/audio_output.c b/src/audio/output/audio_output.c
+index a3e23ca..35e0f0f 100644
+--- a/src/audio/output/audio_output.c
++++ b/src/audio/output/audio_output.c
+@@ -272,7 +272,12 @@ static bool written_dac_dre;
+ 
+ void audio_output_set_dac_preferences(int filter, bool nos, bool dre) {
+     pthread_mutex_lock(&config_mutex);
++#if defined(BOARD_XDUOO_X3II)
++    /* AK4490EN exposes 5 digital filters (0..4): Sharp/Slow/Short Delay/Short Delay Slow/Super Slow */
++    requested_dac_filter = filter >= 0 && filter <= 4 ? filter : 0;
++#else
+     requested_dac_filter = filter >= 0 && filter <= 3 ? filter : 0;
++#endif
+     requested_dac_nos = nos;
+     requested_dac_dre = dre;
+     pthread_mutex_unlock(&config_mutex);
+@@ -295,6 +300,9 @@ static bool dac_controls_present(void) {
+ #elif defined(BOARD_R3II_2025) && !defined(HOST_BUILD)
+     struct mixer * mixer = get_alsa_mixer();
+     return mixer && mixer_get_ctl_by_name(mixer, "Digital Filter");
++#elif defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    struct mixer * mixer = get_alsa_mixer();
++    return mixer && mixer_get_ctl_by_name(mixer, "AK4490 Digital Filter");
+ #else
+     return false;
+ #endif
+@@ -337,7 +345,14 @@ static void apply_dac_preferences(bool dop) {
+     struct mixer * mixer = get_alsa_mixer();
+     /* Ordering preserves the stored filter when leaving NOS. Do not trust
+      * the driver's dummy getters. Its saved table survives power cycles. */
++#if defined(BOARD_XDUOO_X3II)
++    struct mixer_ctl * filter_ctl = mixer_get_ctl_by_name(mixer, "AK4490 Digital Filter");
++    int filter_result = filter_ctl ? mixer_ctl_set_value(filter_ctl, 0, filter) : -1;
++    struct mixer_ctl * mute_ctl = mixer_get_ctl_by_name(mixer, "AK4490 Soft Mute");
++    if (mute_ctl) (void) mixer_ctl_set_value(mute_ctl, 0, 0);
++#else
+     int filter_result = mixer_ctl_set_value(mixer_get_ctl_by_name(mixer, "Digital Filter"), 0, filter);
++#endif
+     int nos_result = 0;
+     if (audio_output_dac_nos_supported())
+         nos_result = mixer_ctl_set_value(mixer_get_ctl_by_name(mixer, "NOS_EN"), 0, nos ? 1 : 0);
+diff --git a/src/core/device/app_registry.c b/src/core/device/app_registry.c
+index 24841f5..56f3b4c 100644
+--- a/src/core/device/app_registry.c
++++ b/src/core/device/app_registry.c
+@@ -21,6 +21,8 @@ const char * app_board_id(void) {
+     return "r3ii_2025";
+ #elif defined(BOARD_TEMPOTEC_V1)
+     return "tempotec_v1";
++#elif defined(BOARD_XDUOO_X3II)
++    return "xduoo_x3ii";
+ #else
+     return "r1";
+ #endif
+diff --git a/src/core/system/runtime/app_version.c b/src/core/system/runtime/app_version.c
+index 8a633ca..62bdb9c 100644
+--- a/src/core/system/runtime/app_version.c
++++ b/src/core/system/runtime/app_version.c
+@@ -14,6 +14,8 @@
+   #define BOARD_MODEL "r3ii_2025"
+ #elif defined(BOARD_TEMPOTEC_V1)
+   #define BOARD_MODEL "tempotec_v1"
++#elif defined(BOARD_XDUOO_X3II)
++  #define BOARD_MODEL "xduoo_x3ii"
+ #else
+   #define BOARD_MODEL "r1"
+ #endif
+@@ -31,6 +33,9 @@ const char * app_board_model(void) {
+ #elif defined(BOARD_TEMPOTEC_V1)
+   #define BOARD_BRAND "TempoTec"
+   #define BOARD_SHORT_NAME "V1"
++#elif defined(BOARD_XDUOO_X3II)
++  #define BOARD_BRAND "xDuoo"
++  #define BOARD_SHORT_NAME "X3II"
+ #else
+   #define BOARD_BRAND "HiBy"
+   #define BOARD_SHORT_NAME "R1"
+diff --git a/src/core/system/runtime/board_config.h b/src/core/system/runtime/board_config.h
+index aa511ba..79f4cb8 100644
+--- a/src/core/system/runtime/board_config.h
++++ b/src/core/system/runtime/board_config.h
+@@ -14,7 +14,7 @@
+ #elif defined(BOARD_R3II_2025)
+   #define BOARD_SCREEN_WIDTH  320
+   #define BOARD_SCREEN_HEIGHT 480
+-#elif defined(BOARD_TEMPOTEC_V1)
++#elif defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)
+   #define BOARD_SCREEN_WIDTH  240
+   #define BOARD_SCREEN_HEIGHT 320
+ #else // default to R1 config (though BOARD_R1 could be checked)
+@@ -23,14 +23,14 @@
+ #endif
+ 
+ /* The V1 panel leaves too little room for playable touch controls. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)
+   #define BOARD_SUPPORTS_EMULATORS 0
+ #else
+   #define BOARD_SUPPORTS_EMULATORS 1
+ #endif
+ 
+ /* Compact typography/layouts are needed on the 320px R3II and 240px V1. */
+-#if defined(BOARD_R3II_2025) || defined(BOARD_TEMPOTEC_V1)
++#if defined(BOARD_R3II_2025) || defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)
+   #define BOARD_COMPACT_UI 1
+ #else
+   #define BOARD_COMPACT_UI 0
+@@ -39,7 +39,7 @@
+ /* Edge of the square library list thumbnails (cache files v4-<hash>.<N>x<N>.bmp).
+  * Smaller panels get their own cache size so a cover is never scaled while it
+  * draws: 40 on the 240 px TempoTec V1, 53 on the 320 px R3 II 2025. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)
+   #define BOARD_LIBRARY_THUMB_PX 40
+ #elif defined(BOARD_R3II_2025)
+   #define BOARD_LIBRARY_THUMB_PX 53
+@@ -48,14 +48,14 @@
+ #endif
+ 
+ /* R1 has AXP/USB-role hardware behavior. V1 has different charger/USB roles. */
+-#if defined(BOARD_R3PROII) || defined(BOARD_R3II_2025) || defined(BOARD_TEMPOTEC_V1)
++#if defined(BOARD_R3PROII) || defined(BOARD_R3II_2025) || defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)
+   #define BOARD_R1_HARDWARE 0
+ #else
+   #define BOARD_R1_HARDWARE 1
+ #endif
+ 
+ /* R1 has Next and Play/Pause, but no dedicated Previous key. */
+-#if defined(BOARD_R3PROII) || defined(BOARD_R3II_2025) || defined(BOARD_TEMPOTEC_V1)
++#if defined(BOARD_R3PROII) || defined(BOARD_R3II_2025) || defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)
+   #define BOARD_HAS_PREVIOUS_BUTTON 1
+ #else
+   #define BOARD_HAS_PREVIOUS_BUTTON 0
+@@ -70,7 +70,7 @@
+ #elif defined(BOARD_R3II_2025)
+   #define BOARD_PLAYER_COVER_HEIGHT 310
+   #define BOARD_PLAYER_OVERLAY_HEIGHT 170
+-#elif defined(BOARD_TEMPOTEC_V1)
++#elif defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)
+   #define BOARD_PLAYER_COVER_HEIGHT 120
+   #define BOARD_PLAYER_OVERLAY_HEIGHT 200
+ #else
+diff --git a/src/hardware/input/hw_buttons.c b/src/hardware/input/hw_buttons.c
+index ac6e727..17674a3 100644
+--- a/src/hardware/input/hw_buttons.c
++++ b/src/hardware/input/hw_buttons.c
+@@ -539,6 +539,18 @@ static bool key_to_button(unsigned short code, bool swap_skip, button_mapping_bu
+     if (v1_swapped_skip(code, swap_skip, button)) return true;
+ #else
+     (void) swap_skip;
++#endif
++#if defined(BOARD_XDUOO_X3II)
++    /* xDuoo X3II physical keys (from Rockbox button-xduoo.c):
++     * KEY_UP -> Next, KEY_DOWN -> Previous, KEY_ENTER -> Play/Pause.
++     * KEY_BACK (Home) and KEY_MENU (Option) are UI navigation keys and should
++     * be bound in the LVGL keypad/evdev input driver instead of transport buttons. */
++    switch (code) {
++        case KEY_UP: *button = BUTTON_MAPPING_NEXT; return true;
++        case KEY_DOWN: *button = BUTTON_MAPPING_PREVIOUS; return true;
++        case KEY_ENTER: *button = BUTTON_MAPPING_PLAY_PAUSE; return true;
++        default: break;
++    }
+ #endif
+     switch (code) {
+         case KEY_POWER: *button = BUTTON_MAPPING_POWER; return true;
+diff --git a/src/ui/home/gui_home.c b/src/ui/home/gui_home.c
+index 8b8d3a3..291dfa6 100644
+--- a/src/ui/home/gui_home.c
++++ b/src/ui/home/gui_home.c
+@@ -233,7 +233,7 @@ lv_obj_t * gui_home_build_screen(lv_event_cb_t settings_cb, lv_event_cb_t stream
+      * comment for why this only ever reflects whatever was configured at
+      * THIS boot's plugin-load time (or the most recent plugin.refresh_
+      * theme()/reload_ui()), never a live mid-session change outside that. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     bool home_list = home_layout_config.configured && home_layout_config.list_mode;
+     /* An explicit plugin list request is honored; the native V1 default is
+      * the same six-tile Home grid used on the wider boards. */
+@@ -270,7 +270,7 @@ lv_obj_t * gui_home_build_screen(lv_event_cb_t settings_cb, lv_event_cb_t stream
+                 .text_size = ov->text_size[0] ? ov->text_size : NULL,
+                 .text_align = ov->align[0] ? ov->align : NULL,
+                 .has_icon = true,
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+                 .icon = ov->has_icon ? ov->icon : true,
+ #else
+                 .icon = ov->has_icon && ov->icon,
+@@ -315,7 +315,7 @@ lv_obj_t * gui_home_build_screen(lv_event_cb_t settings_cb, lv_event_cb_t stream
+      * already rejects a tile-mode `order` past 6 entries, so `count` here
+      * never exceeds what build_icon_grid_screen()'s own row math expects. */
+     int32_t home_icon_scale =
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         72;
+ #else
+         100;
+diff --git a/src/ui/library/library_az_index.c b/src/ui/library/library_az_index.c
+index 71b4746..889a791 100644
+--- a/src/ui/library/library_az_index.c
++++ b/src/ui/library/library_az_index.c
+@@ -268,7 +268,7 @@ static bool register_strip(lv_obj_t * screen, lv_obj_t * list, metadata_db_az_ki
+     int32_t top = STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT;
+     int32_t display_h = lv_display_get_vertical_resolution(lv_display_get_default());
+     int32_t available_h = display_h - top - HOME_INDICATOR_CONTENT_INSET;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     const lv_font_t * strip_font = &lv_font_montserrat_12;
+ #elif defined(BOARD_R3II_2025)
+     const lv_font_t * strip_font = &lv_font_montserrat_14;
+@@ -293,7 +293,7 @@ static bool register_strip(lv_obj_t * screen, lv_obj_t * list, metadata_db_az_ki
+     if (line_h * 27 + line_space * 26 > available_h) line_space--;
+     /* Compress spacing on shorter panels while keeping board-sized glyphs.
+      * Touches map to the column's final measured bounds. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     if (line_space < -9) line_space = -9;
+ #else
+     if (line_space < -6) line_space = -6;
+diff --git a/src/ui/library/library_search.c b/src/ui/library/library_search.c
+index 50b25b7..57b8092 100644
+--- a/src/ui/library/library_search.c
++++ b/src/ui/library/library_search.c
+@@ -32,7 +32,7 @@
+  * and absorb taps on them until closed via its "x" button. */
+ 
+ #define SEARCH_BAR_Y STATUS_BAR_CLEARANCE
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ /* Keep one complete result, including its top gap, above the keypad. */
+ #define SEARCH_BAR_HEIGHT LV_MIN(80, t9_keypad_get_grid_y() - SEARCH_BAR_Y - ui_list_row_height() - GUI_ROW_GAP)
+ #else
+@@ -870,7 +870,7 @@ static void search_open(search_binding_t * b) {
+      * Files/Subsonic still scan the in-memory name_of/count_ptr arrays. */
+     lv_obj_add_flag(b->search_btn, LV_OBJ_FLAG_HIDDEN);
+     lv_obj_remove_flag(b->search_bar, LV_OBJ_FLAG_HIDDEN);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_height(b->search_bar, SEARCH_BAR_HEIGHT);
+ #endif
+     if (b->id == SEARCH_BINDING_FILES && b->files_options)
+diff --git a/src/ui/network/gui_network_receivers.c b/src/ui/network/gui_network_receivers.c
+index bffe488..c4e6e99 100644
+--- a/src/ui/network/gui_network_receivers.c
++++ b/src/ui/network/gui_network_receivers.c
+@@ -250,7 +250,7 @@ static lv_obj_t * build_airplay_overlay_screen(void) {
+ 
+     airplay_overlay_cover_img = lv_image_create(scr);
+     lv_image_set_src(airplay_overlay_cover_img, asset_path("playing_plane/default_cover_565.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* The fallback cover is 480px square; the V1 uses this overlay on a
+      * 240x320 display, where its native size obscures the title and logo. */
+     lv_obj_set_size(airplay_overlay_cover_img, BOARD_SCALE_PX(240), BOARD_SCALE_PX(240));
+@@ -265,7 +265,7 @@ static lv_obj_t * build_airplay_overlay_screen(void) {
+     lv_obj_add_style(airplay_overlay_title_label, &style_theme_text_primary, 0);
+     lv_obj_set_style_text_font(airplay_overlay_title_label, gui_theme_font(GUI_FONT_ROLE_TITLE), 0);
+     lv_obj_set_width(airplay_overlay_title_label, lv_pct(85));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* Titles are replaced with live AirPlay track metadata. Keep them on a
+      * single title-font line so long names cannot collide with the footer
+      * logo on V1's short screen. */
+@@ -282,7 +282,7 @@ static lv_obj_t * build_airplay_overlay_screen(void) {
+      * asset_path()) rather than the stock wireless/airplay.png settings icon, which has a colored grid style. */
+     lv_obj_t * airplay_logo = lv_image_create(scr);
+     lv_image_set_src(airplay_logo, asset_path("playing_plane/airplay_logo_white.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(airplay_logo, BOARD_SCALE_PX(120), BOARD_SCALE_PX(112));
+     lv_image_set_inner_align(airplay_logo, LV_IMAGE_ALIGN_CONTAIN);
+ #endif
+diff --git a/src/ui/player/artwork/player_cover.c b/src/ui/player/artwork/player_cover.c
+index 8a556ec..09092b8 100644
+--- a/src/ui/player/artwork/player_cover.c
++++ b/src/ui/player/artwork/player_cover.c
+@@ -226,7 +226,7 @@ void fit_cover_img_to_card(void) {
+     int32_t scale_w = (card_w * LV_SCALE_NONE + source_w - 1) / source_w;
+     int32_t scale_h = (card_h * LV_SCALE_NONE + source_h - 1) / source_h;
+     int32_t scale = scale_w > scale_h ? scale_w : scale_h;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     if (player_layout_builtin) {
+         scale_w = card_w * LV_SCALE_NONE / source_w;
+         scale_h = card_h * LV_SCALE_NONE / source_h;
+diff --git a/src/ui/player/layout/player_layout_builtin.c b/src/ui/player/layout/player_layout_builtin.c
+index 59a11af..cedc4bd 100644
+--- a/src/ui/player/layout/player_layout_builtin.c
++++ b/src/ui/player/layout/player_layout_builtin.c
+@@ -22,7 +22,7 @@ static lv_obj_t * create_cover_card(lv_obj_t * scr) {
+      * player_x and player_s agree, which is true on R1 but not on the other
+      * boards. 350x350 matches COVER_ART_WIDTH/HEIGHT (gui.h) exactly, so the
+      * reference board needs no runtime scale at all in fit_cover_img_to_card(). */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_pos(card, (BOARD_SCREEN_WIDTH - BOARD_PLAYER_COVER_HEIGHT) / 2, 8);
+     lv_obj_set_size(card, BOARD_PLAYER_COVER_HEIGHT, BOARD_PLAYER_COVER_HEIGHT);
+     lv_obj_set_style_radius(card, 0, 0);
+@@ -42,7 +42,7 @@ static lv_obj_t * create_cover_card(lv_obj_t * scr) {
+     lv_obj_t * fav_circle = lv_obj_create(card);
+     lv_obj_set_name_static(fav_circle, "favorite_circle");
+     lv_obj_remove_style_all(fav_circle);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(fav_circle, 32, 32);
+     lv_obj_align(fav_circle, LV_ALIGN_BOTTOM_RIGHT, -8, -8);
+ #else
+@@ -54,7 +54,7 @@ static lv_obj_t * create_cover_card(lv_obj_t * scr) {
+     lv_obj_t * fav_icon = lv_image_create(fav_circle);
+     lv_obj_set_name_static(fav_icon, "favorite_icon");
+     lv_image_set_src(fav_icon, asset_path("playing_plane/collect_out.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(fav_icon, 24, 24);
+     lv_image_set_inner_align(fav_icon, LV_IMAGE_ALIGN_CONTAIN);
+ #else
+@@ -69,7 +69,7 @@ static lv_obj_t * create_cover_card(lv_obj_t * scr) {
+ /* Metadata labels span the width between the back button and its mirror, so
+  * long text never scrolls under the chevron and centered text stays centered. */
+ static void place_metadata_label(lv_obj_t * label) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     const int32_t inset = player_x(22);
+ #else
+     const int32_t inset = HEADER_BUTTON_WIDTH;
+@@ -114,7 +114,7 @@ static void create_dismiss_button(lv_obj_t * scr) {
+     /* The same back chevron, size and place as every screen header. */
+     lv_obj_t * dismiss = build_header_back_button(scr, NULL);
+     lv_obj_set_name_static(dismiss, "dismiss_btn");
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(dismiss, 32, 32);
+     lv_obj_set_pos(dismiss, 0, 8);
+ #endif
+@@ -130,7 +130,7 @@ static void create_quality_pill(lv_obj_t * scr) {
+      * bit-depth, or sample-rate information. */
+     lv_obj_set_size(pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+     lv_obj_set_style_min_height(pill, player_s(36), 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_align(pill, LV_ALIGN_TOP_MID, 0, 188);
+ #else
+     lv_obj_align(pill, LV_ALIGN_TOP_MID, 0, player_y(518));
+@@ -165,7 +165,7 @@ static void create_progress_and_time(lv_obj_t * scr, const lv_font_t * player_me
+     /* Progress bar (native rail, not the old fixed PNG sprites) */
+     lv_obj_t * slider = lv_slider_create(scr);
+     lv_obj_set_name_static(slider, "progress_slider");
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_pos(slider, 12, 220);
+     lv_obj_set_size(slider, BOARD_SCREEN_WIDTH - 24, SLIDER_TRACK_HEIGHT);
+ #else
+@@ -180,7 +180,7 @@ static void create_progress_and_time(lv_obj_t * scr, const lv_font_t * player_me
+ 
+     /* Time row */
+     lv_obj_t * time_row = lv_obj_create(scr);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_pos(time_row, 12, 234);
+     lv_obj_set_size(time_row, BOARD_SCREEN_WIDTH - 24, LV_SIZE_CONTENT);
+ #else
+@@ -229,7 +229,7 @@ static void create_transport_row(lv_obj_t * scr) {
+      * the sole lyrics actuator, leaving the final slot for song actions. */
+     lv_obj_t * controls_row = lv_obj_create(scr);
+     lv_obj_remove_style_all(controls_row);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     const int32_t transport_top = BOARD_SCREEN_HEIGHT - HOME_INDICATOR_BAND_HEIGHT -
+                                   HOME_SWIPE_HIT_EXTRA_PX - 44 - 4;
+     lv_obj_set_pos(controls_row, 0, transport_top);
+@@ -244,7 +244,7 @@ static void create_transport_row(lv_obj_t * scr) {
+     lv_obj_t * order = lv_image_create(controls_row);
+     lv_obj_set_name_static(order, "order_btn");
+     lv_image_set_src(order, asset_path(play_mode_icon_asset((play_mode_t) current_settings.play_mode)));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(order, 32, 32);
+     lv_image_set_inner_align(order, LV_IMAGE_ALIGN_CONTAIN);
+ #else
+@@ -256,7 +256,7 @@ static void create_transport_row(lv_obj_t * scr) {
+     lv_obj_t * prev = lv_image_create(controls_row);
+     lv_obj_set_name_static(prev, "prev_btn");
+     lv_image_set_src(prev, asset_path("playing_plane/btn_prev.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(prev, 32, 32);
+     lv_image_set_inner_align(prev, LV_IMAGE_ALIGN_CONTAIN);
+ #else
+@@ -271,7 +271,7 @@ static void create_transport_row(lv_obj_t * scr) {
+     lv_obj_set_name_static(play, "play_btn");
+     gui_player_prepare_play_btn_images();
+     lv_image_set_src(play, gui_player_play_btn_image_src(audio_is_playing()));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(play, 44, 44);
+     lv_image_set_inner_align(play, LV_IMAGE_ALIGN_CONTAIN);
+ #else
+@@ -282,7 +282,7 @@ static void create_transport_row(lv_obj_t * scr) {
+     lv_obj_t * more = lv_image_create(controls_row);
+     lv_obj_set_name_static(more, "more_btn");
+     lv_image_set_src(more, asset_path("playing_plane/ic_more.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(more, 32, 32);
+     lv_image_set_inner_align(more, LV_IMAGE_ALIGN_CONTAIN);
+ #else
+@@ -294,7 +294,7 @@ static void create_transport_row(lv_obj_t * scr) {
+     lv_obj_t * next = lv_image_create(controls_row);
+     lv_obj_set_name_static(next, "next_btn");
+     lv_image_set_src(next, asset_path("playing_plane/btn_next.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(next, 32, 32);
+     lv_image_set_inner_align(next, LV_IMAGE_ALIGN_CONTAIN);
+ #else
+diff --git a/src/ui/player/layout/player_layout_internal.h b/src/ui/player/layout/player_layout_internal.h
+index 99f7f9f..9c377ee 100644
+--- a/src/ui/player/layout/player_layout_internal.h
++++ b/src/ui/player/layout/player_layout_internal.h
+@@ -12,7 +12,7 @@ static inline int32_t player_s(int32_t px) {
+ }
+ 
+ static inline void player_fit_small_screen_icon(lv_obj_t * icon, int32_t reference_px) {
+-#if defined(BOARD_R3II_2025) || defined(BOARD_TEMPOTEC_V1)
++#if defined(BOARD_R3II_2025) || (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* Compact board transport PNGs still have the reference board's dimensions.
+      * Contain scales their paint AND layout box, including later source swaps
+      * for pressed/play/pause states. XML layouts retain their own sizing. */
+diff --git a/src/ui/player/screen/gui_player.c b/src/ui/player/screen/gui_player.c
+index e4e5bba..c4e8cd9 100644
+--- a/src/ui/player/screen/gui_player.c
++++ b/src/ui/player/screen/gui_player.c
+@@ -411,7 +411,7 @@ static void player_label_enable_marquee(lv_obj_t * label) {
+ static void player_layout_metadata_stack(void) {
+     if (!song_title_label || !album_label || !artist_label) return;
+ 
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     {
+     const lv_font_t * title_font = lv_obj_get_style_text_font(song_title_label, 0);
+     const lv_font_t * artist_font = lv_obj_get_style_text_font(artist_label, 0);
+diff --git a/src/ui/player/screen/gui_player_layout.c b/src/ui/player/screen/gui_player_layout.c
+index b363f9b..5b5be72 100644
+--- a/src/ui/player/screen/gui_player_layout.c
++++ b/src/ui/player/screen/gui_player_layout.c
+@@ -546,7 +546,7 @@ void player_bind_transport_hits(lv_obj_t * scr, const player_roles_t * r) {
+ 
+     int32_t transport_center_y = 0;
+     if (player_layout_builtin) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         lv_obj_t * transport_row = lv_obj_get_parent(r->play);
+         transport_center_y = lv_obj_get_y(transport_row) + lv_obj_get_height(transport_row) / 2;
+ #else
+diff --git a/src/ui/player/screen/gui_queue.c b/src/ui/player/screen/gui_queue.c
+index 30a3cc7..f4d0b36 100644
+--- a/src/ui/player/screen/gui_queue.c
++++ b/src/ui/player/screen/gui_queue.c
+@@ -319,7 +319,7 @@ static void add_queue_edit_row(int i, const char * numbered_title, const char *
+     /* Keep the destructive target close to 40 px on the compact
+      * V1; retain a little extra hit area without stealing the drag
+      * handle's gesture region. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     const int32_t action_slot = BOARD_SCALE_PX(60);
+ #else
+     const int32_t action_slot = BOARD_SCALE_PX(44);
+diff --git a/src/ui/player/settings/gui_equalizer_profiles.c b/src/ui/player/settings/gui_equalizer_profiles.c
+index ba2f55f..8d03996 100644
+--- a/src/ui/player/settings/gui_equalizer_profiles.c
++++ b/src/ui/player/settings/gui_equalizer_profiles.c
+@@ -237,7 +237,7 @@ static void populate_eq_profiles_screen(void) {
+             lv_obj_t * delete_icon = lv_image_create(row);
+             if (tall) lv_obj_add_flag(delete_icon, LV_OBJ_FLAG_FLOATING);
+             lv_image_set_src(delete_icon, asset_path("touch_list/del.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+             lv_obj_set_size(delete_icon, BOARD_SCALE_PX(34), BOARD_SCALE_PX(34));
+             lv_image_set_inner_align(delete_icon, LV_IMAGE_ALIGN_CONTAIN);
+             lv_obj_align(delete_icon, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(20), 0);
+diff --git a/src/ui/plugins/manage/gui_plugin_store_picker.c b/src/ui/plugins/manage/gui_plugin_store_picker.c
+index 89941a3..acf53e4 100644
+--- a/src/ui/plugins/manage/gui_plugin_store_picker.c
++++ b/src/ui/plugins/manage/gui_plugin_store_picker.c
+@@ -33,7 +33,7 @@ void store_add_plugin_row(int index) {
+     lv_obj_t * title = lv_label_create(text);
+     lv_label_set_text(title, row->name[0] ? row->name : row->id);
+     lv_obj_set_width(title, lv_pct(100));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* V1 rows reserve one body-font title line plus the description and
+      * status lines below. Keep long catalog names on that line; the full
+      * title remains available in its details popup. */
+@@ -55,7 +55,7 @@ void store_add_plugin_row(int index) {
+         lv_obj_t * label = lv_label_create(text);
+         lv_label_set_text(label, secondary);
+         lv_obj_set_width(label, lv_pct(100));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         lv_obj_set_height(label, subtext_line);
+ #endif
+         lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+diff --git a/src/ui/settings/controls/gui_time_settings.c b/src/ui/settings/controls/gui_time_settings.c
+index 66b6e6d..fe09772 100644
+--- a/src/ui/settings/controls/gui_time_settings.c
++++ b/src/ui/settings/controls/gui_time_settings.c
+@@ -261,7 +261,7 @@ static lv_obj_t * build_clock_set_time_screen(void) {
+     build_screen_header(scr, TR("Set time"), generic_back_cb, NULL, NULL);
+ 
+     lv_obj_t * row = lv_obj_create(scr);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int32_t row_top = STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + BOARD_SCALE_PX(18);
+     int32_t save_height = BOARD_SCALE_PX(78);
+     int32_t save_gap = BOARD_SCALE_PY(8);
+@@ -270,7 +270,7 @@ static lv_obj_t * build_clock_set_time_screen(void) {
+ #else
+     lv_obj_set_size(row, lv_pct(92), BOARD_SCALE_PX(360));
+ #endif
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_align(row, LV_ALIGN_TOP_MID, 0, row_top);
+ #else
+     lv_obj_align(row, LV_ALIGN_TOP_MID, 0, STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + 18);
+@@ -302,7 +302,7 @@ static lv_obj_t * build_clock_set_time_screen(void) {
+     }
+ 
+     lv_obj_t * save = lv_button_create(scr);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(save, BOARD_SCALE_PX(220), save_height);
+     lv_obj_align(save, LV_ALIGN_BOTTOM_MID, 0, -HOME_INDICATOR_CONTENT_INSET);
+ #else
+diff --git a/src/ui/shell/gui_notifications.c b/src/ui/shell/gui_notifications.c
+index daecc47..9e52b79 100644
+--- a/src/ui/shell/gui_notifications.c
++++ b/src/ui/shell/gui_notifications.c
+@@ -22,7 +22,7 @@ static toast_t info_toast = { 0 };
+ /* Busy overlay */
+ static uint32_t gui_busy_current_token = 0;
+ static lv_obj_t * gui_busy_screen = NULL;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ static lv_obj_t * gui_busy_content = NULL;
+ #define GUI_BUSY_PARENT gui_busy_content
+ #else
+@@ -148,7 +148,7 @@ static void gui_busy_build_cancel(void) {
+     lv_obj_set_width(gui_busy_cancel_btn, BOARD_SCALE_PX(200));
+     lv_obj_add_flag(gui_busy_cancel_btn, LV_OBJ_FLAG_HIDDEN);
+     lv_obj_add_event_cb(gui_busy_cancel_btn, gui_busy_cancel_event_cb, LV_EVENT_CLICKED, NULL);
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* Bottom-anchored so a multi-line progress detail never runs under it. */
+     lv_obj_align(gui_busy_cancel_btn, LV_ALIGN_BOTTOM_MID, 0,
+                  -HOME_INDICATOR_CONTENT_INSET - BOARD_SCALE_PY(16));
+@@ -167,7 +167,7 @@ gui_busy_handle_t gui_busy_show(const char * title, const char * msg) {
+         gui_busy_screen = lv_obj_create(NULL);
+         lv_obj_add_style(gui_busy_screen, &style_theme_screen_bg, 0);
+ 
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         /* V1's 320px height cannot safely use fixed center offsets when the
+          * wrapped title, message, and optional progress lines grow. Keep the
+          * content within the status/home safe area and let flex reflow hidden
+@@ -200,13 +200,13 @@ gui_busy_handle_t gui_busy_show(const char * title, const char * msg) {
+         lv_obj_set_width(gui_busy_label, LV_PCT(90));
+         lv_label_set_long_mode(gui_busy_label, LV_LABEL_LONG_WRAP);
+         lv_obj_set_style_text_align(gui_busy_label, LV_TEXT_ALIGN_CENTER, 0);
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         lv_obj_align(gui_busy_label, LV_ALIGN_CENTER, 0, -BOARD_SCALE_PX(20));
+ #endif
+ 
+         gui_busy_progress_bar = lv_bar_create(GUI_BUSY_PARENT);
+         lv_obj_set_size(gui_busy_progress_bar, BOARD_SCALE_PX(280), BOARD_SCALE_PX(14));
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         lv_obj_align(gui_busy_progress_bar, LV_ALIGN_CENTER, 0, BOARD_SCALE_PX(30));
+ #endif
+         lv_bar_set_range(gui_busy_progress_bar, 0, 100);
+@@ -219,7 +219,7 @@ gui_busy_handle_t gui_busy_show(const char * title, const char * msg) {
+         lv_obj_set_style_text_align(gui_busy_detail_label, LV_TEXT_ALIGN_CENTER, 0);
+         lv_obj_set_width(gui_busy_detail_label, BOARD_SCALE_PX(280));
+         lv_label_set_long_mode(gui_busy_detail_label, LV_LABEL_LONG_WRAP);
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         lv_obj_align_to(gui_busy_detail_label, gui_busy_progress_bar, LV_ALIGN_OUT_BOTTOM_MID, 0, BOARD_SCALE_PX(16));
+ #endif
+         gui_busy_build_cancel();
+@@ -236,7 +236,7 @@ gui_busy_handle_t gui_busy_show(const char * title, const char * msg) {
+     lv_obj_add_flag(gui_busy_progress_bar, LV_OBJ_FLAG_HIDDEN);
+     lv_label_set_text(gui_busy_detail_label, "");
+     lv_obj_add_flag(gui_busy_detail_label, LV_OBJ_FLAG_HIDDEN);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_scroll_to_y(gui_busy_content, 0, LV_ANIM_OFF);
+ #endif
+     
+diff --git a/src/ui/shell/gui_shell.h b/src/ui/shell/gui_shell.h
+index fd7acd5..1838011 100644
+--- a/src/ui/shell/gui_shell.h
++++ b/src/ui/shell/gui_shell.h
+@@ -182,7 +182,7 @@ void gui_shell_cancel_background_work(void);
+ lv_obj_t * gui_shell_get_status_bar_band(void);
+ lv_obj_t * gui_shell_get_home_indicator_band(void);
+ /* Whether the global status bar is hidden for this screen by the player top bar setting. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ bool gui_shell_player_topbar_hidden(lv_obj_t * screen);
+ #else
+ #define gui_shell_player_topbar_hidden(screen) \
+diff --git a/src/ui/shell/gui_shell_drawer.c b/src/ui/shell/gui_shell_drawer.c
+index e801fed..30a9630 100644
+--- a/src/ui/shell/gui_shell_drawer.c
++++ b/src/ui/shell/gui_shell_drawer.c
+@@ -31,7 +31,7 @@ lv_obj_t * quick_drawer_cover_img = NULL;
+ lv_obj_t * quick_drawer_cover_frame = NULL;
+ lv_obj_t * quick_drawer_play_btn = NULL;
+ lv_obj_t * quick_drawer_volume_container = NULL;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ lv_obj_t * quick_drawer_brightness_container = NULL;
+ #endif
+ bool quick_drawer_many_tiles = false;
+@@ -52,7 +52,7 @@ lv_obj_t * quick_drawer_toggle_state[QUICK_DRAWER_TOGGLE_SLOTS];
+  * rebuilding widgets or changing their event callbacks. Native IDs match qd_toggle_t; plugin IDs follow QD_TOGGLE_COUNT. */
+ lv_obj_t * quick_drawer_toggle_icon[QUICK_DRAWER_TOGGLE_SLOTS];
+ lv_obj_t * quick_drawer_toggle_name[QUICK_DRAWER_TOGGLE_SLOTS];
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #else
+ const int quick_drawer_column_label_x[] = { 39, 143, 251, 358 };
+ #endif
+@@ -68,7 +68,7 @@ void quick_drawer_size_toggle_caption(lv_obj_t * label) {
+     (void) label;
+ #endif
+ }
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ static void quick_drawer_pack_primary_captions(void) {
+     enum { MAX_LABELS = QUICK_DRAWER_TOGGLE_SLOTS,
+            LEFT = 10, RIGHT = 230, GAP = 4, FALLBACK_W = 51 };
+@@ -232,7 +232,7 @@ void quick_drawer_set_toggle_state_text(int index, bool enabled, const char * te
+ }
+ /* Icon top to the caption's baseline, its lowest drawn pixel. */
+ static int32_t quick_drawer_row_content(void) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     const lv_font_t * font = gui_theme_font(GUI_FONT_ROLE_SUBTEXT);
+ #else
+     const lv_font_t * font = fallback_font_ui_12();
+@@ -253,7 +253,7 @@ int32_t quick_drawer_row1_top(void) {
+     return QUICK_DRAWER_PANEL_Y + quick_drawer_row_gap();
+ }
+ 
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ int32_t quick_drawer_row_pitch(void) {
+     if (QUICK_DRAWER_SHOW_STATE) return QUICK_DRAWER_TOGGLE_ROW_PITCH;
+     return quick_drawer_row_content() + quick_drawer_row_gap();
+@@ -516,7 +516,7 @@ bool quick_drawer_apply_toggle_image(qd_toggle_t id, lv_obj_t * icon, bool on) {
+ }
+ void quick_drawer_layout_transport_icon(lv_obj_t * image, int32_t reference_x) {
+     int32_t icon_px = BOARD_SCALE_PX(40);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_image_set_inner_align(image, LV_IMAGE_ALIGN_CONTAIN);
+     lv_image_set_scale(image, LV_SCALE_NONE);
+ #else
+@@ -524,7 +524,7 @@ void quick_drawer_layout_transport_icon(lv_obj_t * image, int32_t reference_x) {
+     lv_image_set_scale(image, (icon_px * LV_SCALE_NONE + 20) / 40);
+ #endif
+     lv_obj_set_size(image, icon_px, icon_px);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_pos(image, BOARD_SCALE_PX(reference_x),
+                    (BOARD_SCALE_PY(90) - icon_px) / 2);
+ #else
+@@ -686,7 +686,7 @@ static void quick_drawer_set_row_hidden(lv_obj_t * const * row, size_t count, bo
+         if (row[i]) lv_obj_set_flag(row[i], LV_OBJ_FLAG_HIDDEN, hide);
+ }
+ void gui_shell_refresh_quick_drawer_volume_visibility(void) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     bool collapsed = quick_drawer_expansion_y == 0;
+     lv_obj_t * brightness_row[] = { quick_drawer_brightness_container, quick_drawer_brightness_icon,
+                                     quick_drawer_brightness_label, quick_drawer_brightness_track };
+@@ -702,7 +702,7 @@ void gui_shell_refresh_quick_drawer_volume_visibility(void) {
+                          quick_drawer_volume_label };
+     bool volume_show = ui_customization_drawer_volume_visible() &&
+                        (!quick_drawer_many_tiles || quick_drawer_expansion_y == 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     volume_show = volume_show && quick_drawer_expansion_y == 0;
+ #endif
+     quick_drawer_set_row_hidden(row, sizeof(row) / sizeof(row[0]), !volume_show);
+@@ -761,7 +761,7 @@ void quick_drawer_brightness_changed_cb(lv_event_t * e) {
+ void quick_drawer_make_toggle_labels(int slot, int32_t x, int32_t row_y,
+                                             const char * name_text) {
+     int32_t label_w = QUICK_DRAWER_TOGGLE_CELL_W;
+-#if BOARD_COMPACT_UI && !defined(BOARD_TEMPOTEC_V1)
++#if BOARD_COMPACT_UI && !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     x -= (label_w - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
+ #endif
+     lv_obj_t * name = lv_label_create(quick_drawer_expansion_box);
+@@ -771,7 +771,7 @@ void quick_drawer_make_toggle_labels(int slot, int32_t x, int32_t row_y,
+     lv_obj_set_style_text_font(name, fallback_font_ui_12(), 0);
+     lv_obj_set_width(name, label_w);
+     quick_drawer_size_toggle_caption(name);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_height(name, 2 * lv_font_get_line_height(&lv_font_montserrat_12));
+     lv_label_set_long_mode(name, LV_LABEL_LONG_WRAP);
+ #endif
+@@ -789,7 +789,7 @@ void quick_drawer_make_toggle_labels(int slot, int32_t x, int32_t row_y,
+     lv_obj_set_style_text_align(state, LV_TEXT_ALIGN_CENTER, 0);
+     lv_obj_set_style_text_font(state, fallback_font_ui_12(), 0);
+     lv_obj_set_pos(state, x,
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+                    row_y + QUICK_DRAWER_TOGGLE_ICON_PX + BOARD_SCALE_PY(5) +
+                        2 * lv_font_get_line_height(&lv_font_montserrat_12) + BOARD_SCALE_PY(5));
+ #else
+@@ -838,10 +838,10 @@ static int quick_drawer_collect_tiles(const ui_customization_t * customization,
+ }
+ 
+ static void quick_drawer_place_tile(const quick_drawer_layout_item_t * item, int i, int count, int32_t row_pitch) {
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     (void) count;
+ #endif
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int row = i < 4 ? 0 : 1 + (i - 4) / 4;
+     int column = i < 4 ? i : (i - 4) % 4;
+     int row_count = i < 4 ? (count < 4 ? count : 4)
+@@ -860,7 +860,7 @@ static void quick_drawer_place_tile(const quick_drawer_layout_item_t * item, int
+     lv_obj_t * parent = row == 0 ? quick_drawer : quick_drawer_expansion_box;
+     int32_t caption_y = y + QUICK_DRAWER_TOGGLE_ICON_PX + QUICK_DRAWER_TOGGLE_CAPTION_GAP;
+     int32_t state_y = quick_drawer_toggle_state_y(y);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int32_t compact_label_w = QUICK_DRAWER_TOGGLE_CELL_W - BOARD_SCALE_PX(10);
+     int32_t label_inset = (QUICK_DRAWER_TOGGLE_CELL_W - compact_label_w) / 2;
+     lv_obj_set_style_text_font(item->name, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+@@ -887,7 +887,7 @@ static void quick_drawer_place_tile(const quick_drawer_layout_item_t * item, int
+         lv_font_get_line_height(lv_obj_get_style_text_font(item->state, LV_PART_MAIN)));
+     lv_label_set_long_mode(item->state, LV_LABEL_LONG_DOT);
+ #endif
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int32_t icon_x = x + (QUICK_DRAWER_TOGGLE_CELL_W - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
+     quick_drawer_place_widget(item->icon, parent, icon_x, y, true);
+     quick_drawer_place_widget(item->name, parent, row > 0 ? label_x : x, caption_y, true);
+@@ -913,7 +913,7 @@ static void quick_drawer_fit_rows(const quick_drawer_layout_item_t * items, int
+                                 lv_obj_get_y(items[i].state) + lv_obj_get_height(items[i].state));
+         row_content_height = LV_MAX(row_content_height, bottom - lv_obj_get_y(items[i].icon));
+     }
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* Four full-size rows cannot fit this panel. Keep its scroll viewport
+      * and enough pitch for the actual font, without shrinking the icons. */
+     int32_t fitted_pitch = LV_MAX(row_pitch, row_content_height + BOARD_SCALE_PY(5));
+@@ -971,11 +971,11 @@ void quick_drawer_reflow_customization(void) {
+     int count = quick_drawer_collect_tiles(&customization, items);
+ 
+     quick_drawer_many_tiles = count > 12;
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_remove_flag(quick_drawer_expansion_box, LV_OBJ_FLAG_SCROLLABLE);
+ #endif
+     int expansion_rows = count > 4 ? (count - 4 + 3) / 4 : 0;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int32_t row_pitch = QUICK_DRAWER_TOGGLE_ROW_PITCH;
+     row_pitch -= BOARD_SCALE_PY(60);
+     quick_drawer_expansion_full = quick_drawer_expansion_visible_height(
+@@ -990,7 +990,7 @@ void quick_drawer_reflow_customization(void) {
+     for (int i = 0; i < count; ++i) quick_drawer_place_tile(&items[i], i, count, row_pitch);
+     if (quick_drawer_many_tiles) quick_drawer_fit_rows(items, count, row_pitch, expansion_rows);
+     quick_drawer_hide_omitted_tiles(items, count);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* Resolve the new order before measuring icon centers for captions. */
+     lv_obj_update_layout(quick_drawer);
+     quick_drawer_pack_primary_captions();
+@@ -1049,7 +1049,7 @@ void quick_drawer_volume_teardown_flush(void) {
+ void quick_drawer_teardown_widgets(void) {
+     ui_delete(&quick_drawer);
+     quick_drawer_brightness_icon = NULL;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     quick_drawer_brightness_container = NULL;
+ #endif
+     /* Every widget the gui_shell_update_quick_drawer_*() entry points can
+diff --git a/src/ui/shell/gui_shell_drawer_build.c b/src/ui/shell/gui_shell_drawer_build.c
+index 8b0a279..c4bfce0 100644
+--- a/src/ui/shell/gui_shell_drawer_build.c
++++ b/src/ui/shell/gui_shell_drawer_build.c
+@@ -2,7 +2,7 @@
+ #include "../player/transport/player_transport_images.h"
+ #include "../network/gui_network.h"
+ 
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #define QUICK_DRAWER_EXPANSION_TOP BOARD_SCALE_PY(265)
+ #else
+ #define QUICK_DRAWER_EXPANSION_TOP quick_drawer_expansion_top()
+@@ -137,7 +137,7 @@ static void quick_drawer_plugin_toggle_long_press_cb(lv_event_t * e) {
+ static fill_slider_t quick_drawer_create_slider(int32_t v1_y, int32_t y, int32_t h,
+                                                 const void * icon, bool clickable,
+                                                 const char * format, lv_event_cb_t cb) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     y = v1_y;
+     h = BOARD_SCALE_PY(55);
+ #else
+@@ -150,7 +150,7 @@ static fill_slider_t quick_drawer_create_slider(int32_t v1_y, int32_t y, int32_t
+     });
+     lv_obj_set_pos(ui.slider, BOARD_SCALE_PX(34), y);
+     lv_obj_add_style(ui.icon, gui_shell_slider_glyph_style(), 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_image_set_inner_align(ui.icon, LV_IMAGE_ALIGN_CONTAIN);
+     lv_obj_set_size(ui.icon, BOARD_SCALE_PX(36), BOARD_SCALE_PY(45));
+     lv_obj_set_style_text_font(ui.label, &lv_font_montserrat_14, 0);
+@@ -194,13 +194,13 @@ static void quick_drawer_build_expansion_handle(void) {
+     quick_drawer_expansion_handle = lv_obj_create(quick_drawer);
+     lv_obj_t * expansion_handle = quick_drawer_expansion_handle;
+     lv_obj_remove_style_all(expansion_handle);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* Centered grab target between the toggle states and slider pills. */
+     lv_obj_set_pos(expansion_handle, BOARD_SCALE_PX(210), QUICK_DRAWER_HANDLE_Y);
+ #else
+     lv_obj_set_pos(expansion_handle, BOARD_SCALE_PX(210), QUICK_DRAWER_HANDLE_Y);
+ #endif
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(expansion_handle, BOARD_SCALE_PX(60), BOARD_SCALE_PY(5));
+ #else
+     lv_obj_set_size(expansion_handle, BOARD_SCALE_PX(59), BOARD_SCALE_PY(8));
+@@ -210,7 +210,7 @@ static void quick_drawer_build_expansion_handle(void) {
+     /* A bar this thin is far too small a touch target on its own; the drag
+      * itself is claimed by coordinate hit-test in poll_quick_drawer_drag()
+      * over the same padded rectangle this advertises. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_ext_click_area(expansion_handle, BOARD_V1_DRAWER_HANDLE_PAD);
+ #else
+     lv_obj_set_ext_click_area(expansion_handle, BOARD_SCALE_PX(8));
+@@ -218,7 +218,7 @@ static void quick_drawer_build_expansion_handle(void) {
+     lv_obj_add_flag(expansion_handle, LV_OBJ_FLAG_CLICKABLE);
+     /* The Compas drawer's pull handle also reveals secondary controls when
+      * the optional toggles have been rearranged or disabled. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_remove_flag(expansion_handle, LV_OBJ_FLAG_HIDDEN);
+ #endif
+     lv_obj_add_event_cb(expansion_handle, quick_drawer_expansion_handle_cb, LV_EVENT_CLICKED, NULL);
+@@ -234,7 +234,7 @@ static lv_obj_t * quick_drawer_build_slider_containers(void) {
+     quick_drawer_brightness_track = brightness.slider;
+     quick_drawer_brightness_icon = brightness.icon;
+     quick_drawer_brightness_label = brightness.label;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     quick_drawer_brightness_container = quick_drawer_brightness_track;
+ #endif
+     fill_slider_t volume = quick_drawer_create_slider(
+@@ -250,7 +250,7 @@ static lv_obj_t * quick_drawer_build_slider_containers(void) {
+ /* X of a toggle icon inside its column cell (the V1 centres the icon in the
+  * wider cell; the other boards draw it flush with the column). */
+ static int32_t quick_drawer_toggle_icon_x(int32_t column_x) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     return column_x + (QUICK_DRAWER_TOGGLE_CELL_W - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
+ #else
+     return column_x;
+@@ -314,7 +314,7 @@ static void quick_drawer_build_toggle_name(int i, int32_t x, const char * text)
+     lv_label_set_text(name, text);
+     lv_obj_add_style(name, &style_theme_text_primary, 0);
+     lv_obj_set_style_text_font(name,
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+                                gui_theme_font(GUI_FONT_ROLE_SUBTEXT),
+ #else
+                                fallback_font_ui_12(),
+@@ -323,14 +323,14 @@ static void quick_drawer_build_toggle_name(int i, int32_t x, const char * text)
+     lv_obj_set_width(name, QUICK_DRAWER_TOGGLE_CELL_W);
+     quick_drawer_size_toggle_caption(name);
+     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+-#if BOARD_COMPACT_UI && !defined(BOARD_TEMPOTEC_V1)
++#if BOARD_COMPACT_UI && !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int32_t label_x = x - (QUICK_DRAWER_TOGGLE_CELL_W - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
+ #else
+     int32_t label_x = x;
+ #endif
+     lv_obj_align(name, LV_ALIGN_TOP_LEFT, label_x,
+                  quick_drawer_row1_top() + QUICK_DRAWER_TOGGLE_ICON_PX + QUICK_DRAWER_TOGGLE_CAPTION_GAP);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_height(name, lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)));
+ #endif
+ }
+@@ -346,7 +346,7 @@ static void quick_drawer_build_toggle_state(int i, int32_t x) {
+ #endif
+     lv_obj_set_style_text_align(state, LV_TEXT_ALIGN_CENTER, 0);
+     lv_obj_set_style_text_font(state, fallback_font_ui_12(), 0);
+-#if BOARD_COMPACT_UI && !defined(BOARD_TEMPOTEC_V1)
++#if BOARD_COMPACT_UI && !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int32_t label_x = x - (QUICK_DRAWER_TOGGLE_CELL_W - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
+ #else
+     int32_t label_x = x;
+@@ -378,7 +378,7 @@ static void quick_drawer_build_expansion_box(void) {
+     lv_obj_set_pos(quick_drawer_expansion_box, 0, QUICK_DRAWER_EXPANSION_TOP);
+     lv_obj_set_width(quick_drawer_expansion_box, BOARD_SCALE_PX(480));
+     lv_obj_set_height(quick_drawer_expansion_box, 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_add_flag(quick_drawer_expansion_box, LV_OBJ_FLAG_SCROLLABLE);
+ #else
+     lv_obj_remove_flag(quick_drawer_expansion_box, LV_OBJ_FLAG_SCROLLABLE);
+@@ -528,7 +528,7 @@ static void quick_drawer_build_expansion_row3(void) {
+ }
+ 
+ static void quick_drawer_set_expansion_full_height(void) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int expanded_rows = (quick_drawer_plugin_toggle_count + 5) / 4;
+     if (expanded_rows < 1) expanded_rows = 1;
+     quick_drawer_expansion_full = quick_drawer_expansion_visible_height(
+@@ -563,7 +563,7 @@ static void quick_drawer_build_volume_row(void) {
+ /* Everything below the expansion box slides down with it. */
+ static void quick_drawer_register_shift_objs(lv_obj_t * brightness_container) {
+     quick_drawer_shift_count = 0;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     quick_drawer_register_shift_obj(quick_drawer_expansion_handle, BOARD_SCALE_PY(272));
+     quick_drawer_register_shift_obj(brightness_container, BOARD_SCALE_PY(285));
+     quick_drawer_register_shift_obj(quick_drawer_volume_container, BOARD_SCALE_PY(370));
+@@ -650,7 +650,7 @@ typedef struct {
+     int32_t y_title, y_artist, y_album, y_format, y_controls;
+ } quick_drawer_card_text_layout_t;
+ 
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ /* Offsets from a bounded row label's top to the top of its capitals and to
+  * its baseline. */
+ static void quick_drawer_label_ink(const lv_font_t * font, int32_t * cap_top, int32_t * baseline) {
+@@ -666,7 +666,7 @@ static void quick_drawer_label_ink(const lv_font_t * font, int32_t * cap_top, in
+ #endif
+ 
+ static void quick_drawer_card_text_layout(quick_drawer_card_text_layout_t * l) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* The V1 card follows the R1 layout's stacked metadata and transport. */
+     l->meta_font = gui_theme_font(GUI_FONT_ROLE_SUBTEXT);
+     l->title_h = lv_font_get_line_height(&app_font_player_title);
+@@ -734,7 +734,7 @@ static void quick_drawer_style_card_line(lv_obj_t * label, const char * text, bo
+     lv_obj_set_style_text_font(label, font, 0);
+     lv_obj_set_width(label, width);
+     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_style_pad_all(label, 0, 0);
+     lv_obj_set_height(label, v1_h);
+     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+@@ -758,7 +758,7 @@ static void quick_drawer_build_card_format(lv_obj_t * band, const quick_drawer_c
+     quick_drawer_format_label = label;
+     lv_label_set_text(label, "");
+     lv_obj_add_style(label, gui_player_backdrop_text_style(true), 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* The technical token is ASCII, so use the compact fixed font while the
+      * user-provided title/artist/album retain fallback-aware row heights. */
+     lv_obj_set_style_text_font(label, &lv_font_montserrat_12, 0);
+@@ -772,7 +772,7 @@ static void quick_drawer_build_card_format(lv_obj_t * band, const quick_drawer_c
+     lv_obj_set_style_radius(label, LV_RADIUS_CIRCLE, 0);
+     lv_obj_set_style_bg_color(label, lv_color_hex(0x000000), 0);
+     lv_obj_set_style_bg_opa(label, LV_OPA_20, 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_style_pad_all(label, 0, 0);
+     lv_obj_set_width(label, BOARD_SCALE_PX(300));
+     lv_obj_set_height(label, lv_font_get_line_height(&lv_font_montserrat_12));
+@@ -792,7 +792,7 @@ static lv_obj_t * quick_drawer_build_card_text(lv_obj_t * card) {
+                                                        l.artist_h);
+     quick_drawer_album_label = quick_drawer_card_line(band, "", true, l.meta_font, l.width,
+                                                       l.artist_h);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_add_flag(quick_drawer_album_label, LV_OBJ_FLAG_HIDDEN);
+ #endif
+     quick_drawer_build_card_format(band, &l);
+@@ -813,7 +813,7 @@ static void quick_drawer_create_transport_button(lv_obj_t * parent, const char *
+     lv_image_set_src(btn, asset_path(asset));
+     lv_obj_add_style(btn, gui_player_backdrop_icon_style(), 0);
+     quick_drawer_layout_transport_icon(btn, reference_x);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_ext_click_area(btn, BOARD_SCALE_PX(8));
+ #else
+     lv_obj_set_ext_click_area(btn, BOARD_SCALE_PX(4));
+@@ -827,7 +827,7 @@ static void quick_drawer_layout_play_button(void) {
+ #if BOARD_COMPACT_UI
+     /* Size the layout box as well as the image so its center and touch
+      * target follow the smaller panel, including after play/pause changes. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int32_t play_size = BOARD_SCALE_PY(90);
+     int32_t row_h = BOARD_SCALE_PY(90);
+ #else
+@@ -849,7 +849,7 @@ static lv_obj_t * quick_drawer_build_transport_row(lv_obj_t * band) {
+     /* 84, not 70 -- btn_play.png/btn_pause.png are 84x84 (confirmed via the
+      * actual asset files), and a shorter row was clipping the top/bottom of
+      * that icon, confirmed on a real device. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(controls_row, lv_pct(100), BOARD_SCALE_PY(90));
+ #else
+     lv_obj_set_size(controls_row, lv_pct(100), QUICK_DRAWER_TRANSPORT_H);
+@@ -858,7 +858,7 @@ static lv_obj_t * quick_drawer_build_transport_row(lv_obj_t * band) {
+     lv_obj_set_style_border_width(controls_row, 0, 0);
+     lv_obj_set_style_pad_all(controls_row, 0, 0);
+     lv_obj_remove_flag(controls_row, LV_OBJ_FLAG_SCROLLABLE);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int32_t next_x = 290;
+ #else
+     /* 289 so the arrows' drawn pixels mirror about the play button. */
+@@ -879,7 +879,7 @@ static void quick_drawer_layout_card(void) {
+     const int32_t line_y[] = { l.y_title, l.y_artist, l.y_album };
+     for (int i = 0; i < 3; i++) {
+         if (!lines[i]) continue;
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         row_label_apply_bounded_height(lines[i], lv_obj_get_style_text_font(lines[i], LV_PART_MAIN));
+ #endif
+         lv_obj_align(lines[i], LV_ALIGN_TOP_MID, 0, line_y[i]);
+@@ -887,7 +887,7 @@ static void quick_drawer_layout_card(void) {
+     if (quick_drawer_format_label) lv_obj_align(quick_drawer_format_label, LV_ALIGN_TOP_MID, 0, l.y_format);
+     lv_obj_t * controls = quick_drawer_play_btn ? lv_obj_get_parent(quick_drawer_play_btn) : NULL;
+     if (!controls) return;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_align(controls, LV_ALIGN_BOTTOM_MID, 0, -BOARD_SCALE_PY(12));
+ #else
+     lv_obj_align(controls, LV_ALIGN_TOP_MID, 0, l.y_controls);
+@@ -910,7 +910,7 @@ void gui_shell_refresh_drawer_font_geometry(void) {
+ static void quick_drawer_build_eq_label(lv_obj_t * button) {
+     lv_obj_t * eq_label = lv_label_create(button);
+     lv_obj_add_style(eq_label, &style_theme_text_primary, 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_style_text_font(eq_label, fallback_font_fixed(12), 0);
+ #else
+     lv_obj_set_style_text_font(eq_label, fallback_font_fixed(16), 0);
+@@ -929,14 +929,14 @@ static void quick_drawer_build_eq_label(lv_obj_t * button) {
+  * of the drawer, below row-3 content. */
+ static void quick_drawer_build_eq_button(lv_obj_t * card) {
+     lv_obj_t * parent = quick_drawer;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     parent = card;
+ #else
+     (void) card;
+ #endif
+     quick_drawer_eq_button = lv_button_create(parent);
+     lv_obj_remove_style_all(quick_drawer_eq_button);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_pos(quick_drawer_eq_button, BOARD_SCALE_PX(360), BOARD_SCALE_PY(5));
+     lv_obj_set_size(quick_drawer_eq_button, BOARD_SCALE_PX(36), BOARD_SCALE_PX(36));
+ #else
+@@ -951,7 +951,7 @@ static void quick_drawer_build_eq_button(lv_obj_t * card) {
+     lv_obj_set_ext_click_area(quick_drawer_eq_button, BOARD_SCALE_PX(4));
+     lv_obj_add_event_cb(quick_drawer_eq_button, quick_drawer_open_eq_cb, LV_EVENT_CLICKED, NULL);
+     quick_drawer_build_eq_label(quick_drawer_eq_button);
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* On V1 it is a card child, so it hides and moves with all card metadata. */
+     quick_drawer_register_shift_obj(quick_drawer_eq_button, QUICK_DRAWER_EQ_Y);
+ #endif
+diff --git a/src/ui/shell/gui_shell_drawer_motion.c b/src/ui/shell/gui_shell_drawer_motion.c
+index 2e92e99..cf3f981 100644
+--- a/src/ui/shell/gui_shell_drawer_motion.c
++++ b/src/ui/shell/gui_shell_drawer_motion.c
+@@ -79,7 +79,7 @@ void quick_drawer_apply_expansion(int32_t y) {
+         else if (y == 0 && hidden) lv_obj_remove_flag(quick_drawer_card, LV_OBJ_FLAG_HIDDEN);
+     }
+     if (was_expanded != (y > 0)
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         && quick_drawer_many_tiles
+ #endif
+     ) {
+diff --git a/src/ui/shell/gui_shell_gestures.c b/src/ui/shell/gui_shell_gestures.c
+index 723290a..476710c 100644
+--- a/src/ui/shell/gui_shell_gestures.c
++++ b/src/ui/shell/gui_shell_gestures.c
+@@ -291,7 +291,7 @@ static void prefetch_press_targets(lv_point_t point) {
+  * hides its sliders while the expansion is dragged open). */
+ static bool quick_drawer_slider_hit(lv_obj_t * track, lv_point_t point) {
+     if (lv_obj_has_flag(track, LV_OBJ_FLAG_HIDDEN)) return false;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     if (quick_drawer_expansion_y > 0) return false;
+ #endif
+     lv_area_t area;
+@@ -328,14 +328,14 @@ static bool quick_drawer_expansion_region_hit_test(lv_point_t point) {
+     if (quick_drawer_volume_hit_test(point)) return false;
+     lv_area_t handle;
+     lv_obj_get_coords(quick_drawer_expansion_handle, &handle);
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     if (!lv_obj_has_flag(quick_drawer_expansion_box, LV_OBJ_FLAG_SCROLLABLE) ||
+         quick_drawer_expansion_y == 0)
+         return point.y <= handle.y2;
+ #endif
+     int32_t pad_x = BOARD_SCALE_PX(40);
+     int32_t pad_y = BOARD_SCALE_PY(4);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     pad_y = BOARD_V1_DRAWER_HANDLE_PAD;
+ #endif
+     return point.x >= handle.x1 - pad_x && point.x <= handle.x2 + pad_x &&
+diff --git a/src/ui/shell/gui_shell_internal.h b/src/ui/shell/gui_shell_internal.h
+index ca65007..7c29c6c 100644
+--- a/src/ui/shell/gui_shell_internal.h
++++ b/src/ui/shell/gui_shell_internal.h
+@@ -66,7 +66,7 @@
+ #include <time.h>
+ 
+ /* Macros shared by several files */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ /* V1 uses the same four-control Compas drawer, scaled to its 240x320 panel. */
+ #define QUICK_DRAWER_TOGGLE_ICON_PX BOARD_SCALE_PX(72)
+ #define QUICK_DRAWER_TOGGLE_CELL_W (BOARD_SCREEN_WIDTH / 4)
+@@ -77,7 +77,7 @@
+ #define QUICK_DRAWER_TOGGLE_STATE_GAP 20
+ #define QUICK_DRAWER_TOGGLE_CAPTION_GAP BOARD_SCALE_PY(5)
+ #endif
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #define QUICK_DRAWER_TOGGLE_ICON_PX BOARD_SCALE_PX(84)
+ #if BOARD_COMPACT_UI
+ #define QUICK_DRAWER_TOGGLE_CELL_W BOARD_SCALE_PX(104)
+@@ -106,7 +106,7 @@
+ /* The now-playing card. Its cover frame fills it, so both read these. */
+ #define QUICK_DRAWER_PANEL_X BOARD_SCALE_PX(19)
+ #define QUICK_DRAWER_PANEL_Y BOARD_SCALE_PY(59)
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #define QUICK_DRAWER_HANDLE_Y BOARD_SCALE_PY(272)
+ #else
+ #define QUICK_DRAWER_HANDLE_Y BOARD_SCALE_PY(219)
+@@ -115,7 +115,7 @@
+ /* Share one physical inset on all three edges, including after board scaling. */
+ #define QUICK_DRAWER_CARD_INSET (BOARD_SCALE_PX(34) - QUICK_DRAWER_PANEL_X)
+ #define QUICK_DRAWER_CARD_W (QUICK_DRAWER_PANEL_W - 2 * QUICK_DRAWER_CARD_INSET)
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #else
+ #define quick_drawer_toggle_column_x(column, columns) \
+     BOARD_SCALE_PX(quick_drawer_column_label_x[column])
+@@ -167,7 +167,7 @@ typedef enum {
+ } qd_toggle_t;
+ 
+ /* Stateless helpers */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ 
+ /* Keep four predictable columns at every board size. V1 divides its width
+  * evenly across the four caption cells; wider boards retain measured positions
+@@ -255,7 +255,7 @@ extern lv_obj_t * quick_drawer_cover_img;
+ extern lv_obj_t * quick_drawer_cover_frame;
+ extern lv_obj_t * quick_drawer_play_btn;
+ extern lv_obj_t * quick_drawer_volume_container;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ extern lv_obj_t * quick_drawer_brightness_container;
+ #endif
+ extern lv_obj_t * quick_drawer_volume_icon;
+@@ -266,12 +266,12 @@ extern lv_obj_t * quick_drawer_volume_label;
+ #define QUICK_DRAWER_SHOW_STATE false
+ /* Row 1's top: centred between the panel edge and the handle without the state line. */
+ int32_t quick_drawer_row1_top(void);
+-#if !defined(BOARD_TEMPOTEC_V1)
++#if !(defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ /* Expanded row pitch and the expansion box's top, from the same gap. */
+ int32_t quick_drawer_row_pitch(void);
+ int32_t quick_drawer_expansion_top(void);
+ #endif
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #define QUICK_DRAWER_ROW_PITCH QUICK_DRAWER_TOGGLE_ROW_PITCH
+ #else
+ #define QUICK_DRAWER_ROW_PITCH quick_drawer_row_pitch()
+@@ -280,7 +280,7 @@ extern lv_obj_t * quick_drawer_toggle_state[QUICK_DRAWER_TOGGLE_SLOTS];
+ extern lv_color_t shell_drawer_off_color;
+ extern lv_obj_t * quick_drawer_toggle_icon[QUICK_DRAWER_TOGGLE_SLOTS];
+ extern lv_obj_t * quick_drawer_toggle_name[QUICK_DRAWER_TOGGLE_SLOTS];
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #else
+ extern const int quick_drawer_column_label_x[];
+ #endif
+@@ -314,7 +314,7 @@ extern lv_obj_t * bt_codec_status_icon;
+ extern lv_style_t shell_drawer_bg_style, shell_drawer_panel_style, shell_drawer_card_style, shell_drawer_handle_style;
+ extern bool shell_theme_native;
+ extern lv_color_t shell_bar_color, shell_bar_glyph_color;
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ extern int32_t topbar_v1_art_scale_percent;
+ extern bool topbar_v1_layout_signature_valid;
+ #endif
+diff --git a/src/ui/shell/gui_shell_topbar.c b/src/ui/shell/gui_shell_topbar.c
+index d08f77e..45b0ef9 100644
+--- a/src/ui/shell/gui_shell_topbar.c
++++ b/src/ui/shell/gui_shell_topbar.c
+@@ -59,7 +59,7 @@ void gui_shell_set_status_bar_screen_context(lv_obj_t * screen) {
+                             LV_PART_MAIN);
+     shell_set_topbar_glyphs(glyph, recolor);
+ }
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ bool gui_shell_player_topbar_hidden(lv_obj_t * screen) {
+     return screen && screen == gui_player_get_screen();
+ }
+@@ -150,7 +150,7 @@ static void build_topbar_clock(lv_obj_t * band) {
+ /* Volume, outputs, play state and Bluetooth codec, from the left edge. */
+ static void build_topbar_volume(lv_obj_t * band) {
+     volume_topbar_group = topbar_row(band);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* The V1's scaled glyphs need a gap; the other boards' have their own inset. */
+     lv_obj_set_style_pad_column(volume_topbar_group, BOARD_SCALE_PX(2), 0);
+ #endif
+@@ -191,7 +191,7 @@ static void build_topbar_radios(lv_obj_t * band) {
+ }
+ 
+ void build_status_bar(void) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     topbar_v1_layout_signature_valid = false;
+     topbar_v1_art_scale_percent = 100;
+ #endif
+diff --git a/src/ui/shell/gui_shell_topbar_layout.c b/src/ui/shell/gui_shell_topbar_layout.c
+index ff319d9..d2828fd 100644
+--- a/src/ui/shell/gui_shell_topbar_layout.c
++++ b/src/ui/shell/gui_shell_topbar_layout.c
+@@ -66,7 +66,7 @@ void style_topbar_text(lv_obj_t * label, const lv_font_t * font) {
+ /* Keep the persistent status strip readable while using larger faces on
+  * the 480px boards. These faces deliberately ignore the accessibility tier. */
+ const lv_font_t * topbar_digit_font(void) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     return fallback_font_fixed(16);
+ #elif BOARD_COMPACT_UI
+     return fallback_font_fixed(16);
+@@ -75,7 +75,7 @@ const lv_font_t * topbar_digit_font(void) {
+ #endif
+ }
+ const lv_font_t * topbar_ampm_font(void) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     return fallback_font_fixed(12);
+ #elif BOARD_COMPACT_UI || defined(BOARD_R1)
+     return fallback_font_fixed(12);
+@@ -83,7 +83,7 @@ const lv_font_t * topbar_ampm_font(void) {
+     return fallback_font_fixed(18);
+ #endif
+ }
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ 
+ /* Preferred V1 artwork starts at 20px (28px Breeze canvas) and may step down
+  * only when the actual content combination needs more horizontal room. */
+@@ -112,7 +112,7 @@ static void topbar_apply_art(lv_obj_t * image, int scale, int width,
+ static void layout_glyph_topbar_image_sized(lv_obj_t * image, int left, int top,
+                                              int width, int height,
+                                              int target_px) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     int preferred_target = target_px < 20 ? target_px : 20;
+     int target = (preferred_target * topbar_v1_art_scale_percent + 50) / 100;
+     int padding = 0;
+@@ -158,7 +158,7 @@ const char * topbar_icon(const char * name) {
+ }
+ static void layout_native_topbar_image(lv_obj_t * image, int left, int width,
+                                        int canvas_px) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* Scale the actual Breeze raster and measured ink bounds together. The
+      * preferred 28px status canvas becomes 20px; battery art uses a 25px
+      * canvas so its short, wide silhouette stays legible. */
+@@ -210,7 +210,7 @@ void layout_play_pause_topbar_image(lv_obj_t * image) {
+     layout_topbar_glyph(image, NATIVE(3, 22), BOUNDS(2, 2, 20, 20));
+ }
+ void layout_radio_topbar_image(lv_obj_t * image) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     topbar_v1_wifi_connected_art = false;
+ #endif
+     /* All Wi-Fi strengths/off states share these family bounds. Keeping
+@@ -226,7 +226,7 @@ void layout_bluetooth_topbar_image(lv_obj_t * image) {
+ /* Breeze strengths share the off glyph's bounds; Lucide's connected arcs
+  * leave the top of the canvas empty, so they use the full-signal bounds. */
+ void layout_wifi_connected_topbar_image(lv_obj_t * image) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     topbar_v1_wifi_connected_art = true;
+ #endif
+     layout_topbar_glyph(image, NATIVE(0, 28), BOUNDS(1, 4, 22, 17));
+@@ -236,7 +236,7 @@ void layout_wifi_connected_topbar_image(lv_obj_t * image) {
+  * 48x30 canvas. Scaling the 40x24 mark directly gives a clear, consistent
+  * 24 px badge height while preserving two pixels of horizontal slot padding. */
+ void layout_codec_topbar_image(lv_obj_t * image) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     layout_glyph_topbar_image_sized(image, 4, 3, 40, 24, 16);
+ #else
+     layout_glyph_topbar_image_sized(image, 4, 3, 40, 24, 24);
+@@ -355,7 +355,7 @@ static void topbar_align_left_of(lv_obj_t * obj, lv_obj_t * anchor, int gap_px)
+     if (!obj || !anchor) return;
+     topbar_align_beside(obj, anchor, true, -BOARD_SCALE_PX(gap_px));
+ }
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ static int32_t topbar_v1_visible_width(lv_obj_t * obj, bool visible) {
+     if (!obj || !visible) return 0;
+     topbar_update_layout(obj);
+@@ -582,7 +582,7 @@ static void topbar_capture_layout_key(int32_t key[TOPBAR_LAYOUT_KEY_COUNT]) {
+     key[n++] = topbar_status_icon_order[0];
+     key[n++] = topbar_status_icon_order[1];
+     key[n++] = topbar_breeze_icons();
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     key[n++] = topbar_v1_wifi_connected_art;
+ #else
+     key[n++] = 0;
+@@ -606,7 +606,7 @@ void reflow_topbar_layout(void) {
+     memcpy(topbar_layout_key, key, sizeof(key));
+     topbar_layout_key_valid = true;
+ 
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     reflow_topbar_layout_v1();
+     topbar_update_layout(status_bar_band);
+     topbar_capture_layout_key(topbar_layout_key);
+diff --git a/src/ui/text/rendering/gui_text_input.c b/src/ui/text/rendering/gui_text_input.c
+index e2169da..de548f9 100644
+--- a/src/ui/text/rendering/gui_text_input.c
++++ b/src/ui/text/rendering/gui_text_input.c
+@@ -48,7 +48,7 @@ static void * text_entry_user_data;
+  * Right take column 0 rows 0-1 (a blank tile fills rows 2-3), the decimal
+  * point goes to row 3 col 1, digit 0 widens over the Space footprint (cols
+  * 2-3) and the minus key takes 0's old cell. ---- */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ /* Keep the original horizontal key pitch while fitting four rows to V1's
+  * 320px panel. */
+ #define TEXT_ENTRY_KEY_WIDTH BOARD_SCALE_PX(90)
+@@ -290,7 +290,7 @@ static void text_entry_refresh_keys(void) {
+     text_entry_place_key(text_entry_key_img[0], numeric ? 2 : 4, numeric ? 3 : 1);
+     if (numeric) {
+         /* Space's footprint, known before any layout pass: the V1 sets it, elsewhere it is the image's own size. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         lv_obj_set_size(text_entry_key_img[0], 2 * TEXT_ENTRY_KEY_WIDTH + TEXT_ENTRY_KEY_GAP, TEXT_ENTRY_KEY_HEIGHT);
+ #else
+         lv_obj_set_size(text_entry_key_img[0], lv_image_get_src_width(text_entry_space_key),
+@@ -473,7 +473,7 @@ static void text_entry_place_key(lv_obj_t * key, int col, int row) {
+ /* A single-cell key's footprint: the stock PNG's own size, except on V1 where
+  * the PNGs are larger than the board-scaled grid and are fitted into a cell. */
+ static void text_entry_fit_key(lv_obj_t * img) {
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(img, TEXT_ENTRY_KEY_WIDTH, TEXT_ENTRY_KEY_HEIGHT);
+     lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
+ #else
+@@ -1059,7 +1059,7 @@ static lv_obj_t * build_t9_keypad_group(lv_obj_t * parent) {
+     lv_image_set_inner_align(enter_key, LV_IMAGE_ALIGN_STRETCH);
+     text_entry_space_key = text_entry_make_key(pad, 2, 3, text_entry_space_click_cb, NULL);
+     lv_image_set_src(text_entry_space_key, asset_path("keyboard/space2.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(text_entry_space_key, 2 * TEXT_ENTRY_KEY_WIDTH + TEXT_ENTRY_KEY_GAP,
+                     TEXT_ENTRY_KEY_HEIGHT);
+     lv_image_set_inner_align(text_entry_space_key, LV_IMAGE_ALIGN_CONTAIN);
+@@ -1241,7 +1241,7 @@ static lv_obj_t * build_text_entry_screen(void) {
+     /* Password unmask toggle button, positioned adjacent to the textarea. */
+     text_entry_reveal_btn = lv_image_create(scr);
+     lv_image_set_src(text_entry_reveal_btn, asset_path("keyboard/psk_show.png"));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     lv_obj_set_size(text_entry_reveal_btn, BOARD_SCALE_PX(34), BOARD_SCALE_PX(34));
+     lv_image_set_inner_align(text_entry_reveal_btn, LV_IMAGE_ALIGN_CONTAIN);
+     lv_obj_align_to(text_entry_reveal_btn, text_entry_textarea, LV_ALIGN_OUT_RIGHT_MID,
+diff --git a/src/ui/widgets/builders/screen_builders.h b/src/ui/widgets/builders/screen_builders.h
+index 94bab47..2da7f00 100644
+--- a/src/ui/widgets/builders/screen_builders.h
++++ b/src/ui/widgets/builders/screen_builders.h
+@@ -29,12 +29,12 @@
+  * margin above/below it. Consumers derive positions algebraically from this
+  * constant. */
+ /* Scales a literal on the V1 only; the other boards keep the literal as is. */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #define V1_SCALE_PX(px) BOARD_SCALE_PX(px)
+ #else
+ #define V1_SCALE_PX(px) (px)
+ #endif
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ /* The V1 uses the same compact 30px top chrome band as its physical
+  * 240x320 stock UI. Other boards retain the established 1:1/board-scaled
+  * dimensions below. */
+@@ -183,7 +183,7 @@ void screen_builders_init_list_row_style(void);
+ /* Prints the text for one setting value (seconds, minutes, percent...). */
+ typedef void (*setting_value_fmt_t)(char * buf, size_t size, int value);
+ 
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #define FILL_SLIDER_HEIGHT BOARD_SCALE_PX(72)
+ #else
+ #define FILL_SLIDER_HEIGHT BOARD_SCALE_PY(72)
+diff --git a/src/ui/widgets/builders/screen_builders_header.c b/src/ui/widgets/builders/screen_builders_header.c
+index 9fc7f9e..1cbd811 100644
+--- a/src/ui/widgets/builders/screen_builders_header.c
++++ b/src/ui/widgets/builders/screen_builders_header.c
+@@ -132,7 +132,7 @@ static lv_obj_t * header_button_add_image(lv_obj_t * btn, const char * src, bool
+     lv_obj_t * image = lv_image_create(btn);
+     lv_image_set_src(image, src);
+     bool fit_box = always_fit;
+-#if defined(BOARD_TEMPOTEC_V1) || defined(BOARD_R3II_2025)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)) || defined(BOARD_R3II_2025)
+     fit_box = true;
+ #endif
+     if (fit_box) {
+@@ -185,7 +185,7 @@ lv_obj_t * build_navigation_chevron(lv_obj_t * parent, int32_t right_inset,
+ void align_screen_header_action(lv_obj_t * action, int32_t right_inset) {
+     lv_obj_align(action, LV_ALIGN_TOP_RIGHT, -right_inset, STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT / 2);
+     lv_obj_set_style_translate_y(action, lv_pct(-50), 0);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     /* Refresh and other late-added actions must reserve their real header
+      * footprint just like actions passed to build_screen_header(). */
+     lv_obj_t * title = screen_header_title(lv_obj_get_parent(action));
+diff --git a/src/ui/widgets/builders/screen_builders_menus.c b/src/ui/widgets/builders/screen_builders_menus.c
+index 009cc5a..e27333a 100644
+--- a/src/ui/widgets/builders/screen_builders_menus.c
++++ b/src/ui/widgets/builders/screen_builders_menus.c
+@@ -191,7 +191,7 @@ static void icon_grid_tile_content(lv_obj_t * tile, const icon_grid_item_t * ite
+     if (item->has_text_color) lv_obj_set_style_text_color(label, lv_color_hex(item->text_color), 0);
+     /* Wrap label text within the tile width to prevent overflow into adjacent tiles. */
+     lv_obj_set_width(label, lv_pct(100));
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+     row_label_enable_marquee(label);
+ #else
+     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+diff --git a/src/ui/widgets/cover_flow/cover_flow_az.c b/src/ui/widgets/cover_flow/cover_flow_az.c
+index 47e7992..56663c8 100644
+--- a/src/ui/widgets/cover_flow/cover_flow_az.c
++++ b/src/ui/widgets/cover_flow/cover_flow_az.c
+@@ -14,7 +14,7 @@
+ #define TRACK_INSET BOARD_SCALE_PX(16)
+ #define FADE_MS 150
+ #define HIDE_DELAY_MS 1500
+-#if defined(BOARD_TEMPOTEC_V1) || defined(BOARD_R3II_2025)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II)) || defined(BOARD_R3II_2025)
+ #define BUBBLE_FONT (&lv_font_montserrat_20)
+ #else
+ #define BUBBLE_FONT (&lv_font_montserrat_28)
+diff --git a/src/ui/widgets/cover_flow/cover_flow_internal.h b/src/ui/widgets/cover_flow/cover_flow_internal.h
+index c339759..cd7d2b8 100644
+--- a/src/ui/widgets/cover_flow/cover_flow_internal.h
++++ b/src/ui/widgets/cover_flow/cover_flow_internal.h
+@@ -15,7 +15,7 @@
+ #define CF_SIDE_HEIGHT_PCT 80                /* its outer (near) edge, % of the centre cover's height */
+ #define CF_FAR_HEIGHT_PCT 75                 /* its inner (far) edge, % of its outer edge */
+ #define CF_FAR_SHADE_PCT 35                  /* darkening of its inner edge, % */
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+ #define CF_REFLECT_PCT 0
+ #else
+ #define CF_REFLECT_PCT 35                    /* reflection height, % of the cover's height */
+diff --git a/src/ui/widgets/lists/compact_list_rows.c b/src/ui/widgets/lists/compact_list_rows.c
+index 95b45b6..37568dd 100644
+--- a/src/ui/widgets/lists/compact_list_rows.c
++++ b/src/ui/widgets/lists/compact_list_rows.c
+@@ -240,7 +240,7 @@ static void compact_list_bind_trailing(lv_obj_t * row, lv_obj_t * trailing, cons
+             lv_obj_set_style_image_opa(trailing, trailing_opa, 0);
+         /* Known width, no layout pass: this runs for every row while scrolling. */
+         int32_t trailing_w = lv_image_get_src_width(trailing);
+-#if defined(BOARD_TEMPOTEC_V1)
++#if (defined(BOARD_TEMPOTEC_V1) || defined(BOARD_XDUOO_X3II))
+         /* Match the header's menu size; the native 44px box steals title space on V1. */
+         bool menu = strcmp(trailing_asset, "navigation/more.png") == 0;
+         int32_t size = menu ? BOARD_SCALE_PX(44) : LV_SIZE_CONTENT;
