@@ -1,0 +1,50 @@
+name: Build xDuoo X3II
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build compas_player for xDuoo X3II
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential cmake git patch python3 curl xz-utils pkg-config libsdl2-dev file
+
+      - name: Apply xDuoo X3II patch
+        run: |
+          if [ -f xduoo_x3ii_all.patch ]; then
+            git apply --check xduoo_x3ii_all.patch
+            git apply xduoo_x3ii_all.patch
+          else
+            echo "No xduoo_x3ii_all.patch found in repo root; building current tree."
+          fi
+
+      - name: Install verified MIPS musl toolchain
+        run: |
+          toolchain_dir="$(scripts/tools/toolchain/install_mips_toolchain.sh "$RUNNER_TEMP")"
+          echo "$toolchain_dir/bin" >> "$GITHUB_PATH"
+
+      - name: Build player binary
+        run: |
+          set -euo pipefail
+          make -j2 target BOARD=xduoo_x3ii
+          test -s compas_player_target_xduoo_x3ii
+          file compas_player_target_xduoo_x3ii
+          mipsel-linux-musl-readelf -h compas_player_target_xduoo_x3ii | grep 'Machine:.*MIPS' >/dev/null
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: compas-player-xduoo-x3ii
+          if-no-files-found: error
+          path: compas_player_target_xduoo_x3ii
