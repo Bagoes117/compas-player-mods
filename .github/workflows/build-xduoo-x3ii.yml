@@ -29,6 +29,14 @@ jobs:
             echo "No xduoo_x3ii_all.patch found in repo root; building current tree."
           fi
 
+      - name: Pre-clone compatible dr_libs commit
+        run: |
+          if [ ! -d dr_libs ]; then
+            git clone https://github.com/mackron/dr_libs.git dr_libs
+            git -C dr_libs checkout b55a0d9a30b91ad8901f89ecf05f76a33186c185
+            patch -p1 --forward --fuzz=0 -i patches/audio/dr/dr_libs_metadata_hardening.patch || true
+          fi
+
       - name: Install verified MIPS musl toolchain
         run: |
           toolchain_dir="$(scripts/tools/toolchain/install_mips_toolchain.sh "$RUNNER_TEMP")"
