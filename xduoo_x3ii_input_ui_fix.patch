@@ -1,0 +1,132 @@
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -782,9 +782,10 @@
+ #if defined(BOARD_XDUOO_X3II)
+ #include <linux/input.h>
+ 
++#define X3II_MAX_INPUT_FDS 4
+ static lv_indev_t * x3ii_keypad_indev = NULL;
+ static lv_group_t * x3ii_keypad_group = NULL;
+-static int x3ii_keypad_fd = -1;
++static int x3ii_keypad_fds[X3II_MAX_INPUT_FDS] = {-1, -1, -1, -1};
+ static uint32_t x3ii_last_lv_key = 0;
+ static bool x3ii_last_key_pressed = false;
+ static bool x3ii_transport_mode = false;
+@@ -793,7 +794,7 @@
+     return x3ii_keypad_group;
+ }
+ 
+-/* Call with true on Now Playing so KEY_UP/DOWN/ENTER are handled by hw_buttons.c
++/* Call with true on Now Playing so navigation keys are handled by hw_buttons.c
+  * as transport controls (Next / Prev / Play-Pause) instead of UI focus moves. */
+ void x3ii_set_transport_mode(bool enabled) {
+     x3ii_transport_mode = enabled;
+@@ -801,25 +802,48 @@
+ 
+ static uint32_t x3ii_map_evdev_to_lv_key(unsigned short code) {
+     switch (code) {
+-        case KEY_BACK:  return LV_KEY_ESC;
+-        case KEY_MENU:  return LV_KEY_HOME;
+-        case KEY_UP:    return x3ii_transport_mode ? 0 : LV_KEY_PREV;
+-        case KEY_DOWN:  return x3ii_transport_mode ? 0 : LV_KEY_NEXT;
+-        case KEY_ENTER: return x3ii_transport_mode ? 0 : LV_KEY_ENTER;
+-        default:        return 0;
++        case KEY_BACK:
++        case KEY_ESC:
++            return LV_KEY_ESC;
++        case KEY_MENU:
++            return LV_KEY_HOME;
++        case KEY_UP:
++        case KEY_LEFT:
++        case KEY_PREVIOUSSONG:
++            return x3ii_transport_mode ? 0 : LV_KEY_PREV;
++        case KEY_DOWN:
++        case KEY_RIGHT:
++        case KEY_NEXTSONG:
++            return x3ii_transport_mode ? 0 : LV_KEY_NEXT;
++        case KEY_ENTER:
++        case KEY_OK:
++        case KEY_PLAYPAUSE:
++        case KEY_SPACE:
++            return x3ii_transport_mode ? 0 : LV_KEY_ENTER;
++        default:
++            return 0;
+     }
+ }
+ 
+ static void x3ii_keypad_read_cb(lv_indev_t * indev, lv_indev_data_t * data) {
+     (void) indev;
+     struct input_event ev;
+-    if (x3ii_keypad_fd >= 0) {
+-        while (read(x3ii_keypad_fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
++    bool got_event = false;
++    for (int i = 0; i < X3II_MAX_INPUT_FDS && !got_event; i++) {
++        int fd = x3ii_keypad_fds[i];
++        if (fd < 0) continue;
++        while (read(fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
+             if (ev.type != EV_KEY) continue;
+             uint32_t lv_key = x3ii_map_evdev_to_lv_key(ev.code);
++            if (ev.value == 1 || ev.value == 0) {
++                printf("x3ii_key: event%d code=%u val=%d -> lv=0x%x\n",
++                       i, (unsigned)ev.code, (int)ev.value, (unsigned)lv_key);
++                fflush(stdout);
++            }
+             if (!lv_key) continue;
+             x3ii_last_lv_key = lv_key;
+             x3ii_last_key_pressed = (ev.value != 0);
++            got_event = true;
+             break; /* deliver one key transition per read tick */
+         }
+     }
+@@ -828,12 +852,23 @@
+ }
+ 
+ static void init_touch(lv_display_t * disp) {
+-    /* xDuoo X3II has no touchscreen; register a physical keypad indev instead. */
++    /* xDuoo X3II has no touchscreen; monitor all /dev/input/event0..3 nodes. */
+     boot_checkpoint("x3ii keypad setup begin");
+-    x3ii_keypad_fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+-    if (x3ii_keypad_fd < 0) {
+-        x3ii_keypad_fd = open("/dev/input/event1", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    int opened = 0;
++    for (int i = 0; i < X3II_MAX_INPUT_FDS; i++) {
++        char path[32];
++        snprintf(path, sizeof(path), "/dev/input/event%d", i);
++        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++        x3ii_keypad_fds[i] = fd;
++        if (fd >= 0) {
++            char name[96] = "unknown";
++            ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
++            printf("x3ii_input: %s fd=%d name=\"%s\"\n", path, fd, name);
++            opened++;
++        }
+     }
++    fflush(stdout);
++
+     x3ii_keypad_group = lv_group_create();
+     lv_group_set_default(x3ii_keypad_group);
+ 
+@@ -843,7 +878,8 @@
+     lv_indev_set_group(x3ii_keypad_indev, x3ii_keypad_group);
+     lv_indev_set_display(x3ii_keypad_indev, disp);
+     boot_checkpoint("x3ii keypad setup done");
+-    printf("xDuoo X3II LV_INDEV_TYPE_KEYPAD registered (fd=%d).\n", x3ii_keypad_fd);
++    printf("xDuoo X3II LV_INDEV_TYPE_KEYPAD registered (%d input devices).\n", opened);
++    fflush(stdout);
+ }
+ #else
+ static void init_touch(lv_display_t * disp) {
+--- a/src/ui/settings/setup/gui_setup.c
++++ b/src/ui/settings/setup/gui_setup.c
+@@ -159,6 +159,11 @@
+     lv_obj_set_style_border_color(obj, setup_frame(), 0);
+     lv_obj_set_style_bg_color(obj, primary ? lv_color_mix(SETUP_TEXT, accent_lv_color(), 40) : setup_pressed(),
+                               LV_STATE_PRESSED);
++#if defined(BOARD_XDUOO_X3II)
++    lv_obj_set_style_outline_width(obj, 2, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
++    lv_obj_set_style_outline_color(obj, SETUP_TEXT, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
++    lv_obj_set_style_outline_pad(obj, 2, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
++#endif
+     lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, NULL);
+     lv_obj_t * caption = lv_label_create(obj);
+     lv_label_set_text(caption, text);
