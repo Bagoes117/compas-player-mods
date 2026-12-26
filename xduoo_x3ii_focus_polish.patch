@@ -1,15 +1,107 @@
 --- a/src/app/main.c
 +++ b/src/app/main.c
-@@ -862,6 +862,26 @@
+@@ -791,104 +791,99 @@
+ static lv_group_t * x3ii_keypad_group = NULL;
+ static int x3ii_keypad_fds[X3II_MAX_INPUT_FDS] = {-1, -1, -1, -1};
+ static lv_obj_t * x3ii_focusables[X3II_MAX_FOCUSABLES];
+-static int x3ii_focus_count = 0;
+-static int x3ii_focus_idx = -1;
+-static lv_obj_t * x3ii_focused_obj = NULL;
+-static lv_obj_t * x3ii_last_screen = NULL;
++static int x3ii_focus_count = 0, x3ii_focus_idx = -1;
++static lv_obj_t * x3ii_focused_obj = NULL, * x3ii_last_screen = NULL;
+ static bool x3ii_transport_mode = false;
+-
+-lv_group_t * x3ii_get_keypad_group(void) {
+-    return x3ii_keypad_group;
+-}
+-
+-void x3ii_set_transport_mode(bool enabled) {
+-    x3ii_transport_mode = enabled;
+-}
++static lv_style_t x3ii_focus_style;
++static bool x3ii_focus_style_ready = false;
+ 
+ static void x3ii_clear_focus_ring(void) {
+     if (!x3ii_focused_obj) return;
+-    if (!lv_obj_is_valid(x3ii_focused_obj)) {
+-        x3ii_focused_obj = NULL;
+-        return;
+-    }
+-    lv_obj_remove_local_style_prop(x3ii_focused_obj, LV_STYLE_OUTLINE_WIDTH, 0);
+-    lv_obj_remove_local_style_prop(x3ii_focused_obj, LV_STYLE_OUTLINE_COLOR, 0);
+-    lv_obj_remove_local_style_prop(x3ii_focused_obj, LV_STYLE_OUTLINE_PAD, 0);
+-    lv_obj_remove_local_style_prop(x3ii_focused_obj, LV_STYLE_OUTLINE_OPA, 0);
++    if (lv_obj_is_valid(x3ii_focused_obj) && x3ii_focus_style_ready)
++        lv_obj_remove_style(x3ii_focused_obj, &x3ii_focus_style, LV_PART_MAIN);
+     x3ii_focused_obj = NULL;
+ }
+ 
+ static void x3ii_apply_focus_ring(lv_obj_t * obj) {
+     x3ii_clear_focus_ring();
+     if (!obj || !lv_obj_is_valid(obj)) return;
+-    lv_obj_set_style_outline_width(obj, 2, 0);
+-    lv_obj_set_style_outline_color(obj, lv_color_hex(0xFFFFFF), 0);
+-    lv_obj_set_style_outline_pad(obj, 1, 0);
+-    lv_obj_set_style_outline_opa(obj, LV_OPA_COVER, 0);
++    if (!x3ii_focus_style_ready) {
++        lv_style_init(&x3ii_focus_style);
++        lv_style_set_outline_width(&x3ii_focus_style, 2);
++        lv_style_set_outline_color(&x3ii_focus_style, lv_color_white());
++        lv_style_set_outline_pad(&x3ii_focus_style, -1);
++        lv_style_set_outline_opa(&x3ii_focus_style, LV_OPA_COVER);
++        x3ii_focus_style_ready = true;
++    }
++    lv_obj_add_style(obj, &x3ii_focus_style, LV_PART_MAIN);
+     lv_obj_scroll_to_view(obj, LV_ANIM_OFF);
+     x3ii_focused_obj = obj;
+ }
+ 
+ static bool x3ii_is_focusable_widget(lv_obj_t * obj) {
+-    if (!obj || !lv_obj_is_valid(obj)) return false;
+-    if (!lv_obj_is_visible(obj)) return false;
++    if (!obj || !lv_obj_is_valid(obj) || !lv_obj_is_visible(obj)) return false;
+     if (!lv_obj_has_flag(obj, LV_OBJ_FLAG_CLICKABLE)) return false;
+-    int32_t w = lv_obj_get_width(obj);
+-    int32_t h = lv_obj_get_height(obj);
++    int32_t w = lv_obj_get_width(obj), h = lv_obj_get_height(obj);
+     if (w < 16 || h < 14) return false;
+-    /* Ignore full-screen or full-content container backdrops */
+-    if (w >= BOARD_SCREEN_WIDTH - 4 && h >= BOARD_SCREEN_HEIGHT - 80) return false;
+-    return true;
++    return !(w >= BOARD_SCREEN_WIDTH - 4 && h >= BOARD_SCREEN_HEIGHT - 80);
+ }
+ 
+ static void x3ii_collect_focusables(lv_obj_t * root, bool top_layer) {
+     if (!root || !lv_obj_is_valid(root) || x3ii_focus_count >= X3II_MAX_FOCUSABLES) return;
+     if (!lv_obj_is_visible(root)) return;
+-
+     int before = x3ii_focus_count;
+     uint32_t cnt = lv_obj_get_child_count(root);
+-    for (uint32_t i = 0; i < cnt && x3ii_focus_count < X3II_MAX_FOCUSABLES; i++) {
++    for (uint32_t i = 0; i < cnt && x3ii_focus_count < X3II_MAX_FOCUSABLES; i++)
+         x3ii_collect_focusables(lv_obj_get_child(root, (int32_t)i), top_layer);
+-    }
+-    if (x3ii_focus_count > before) return;
+-    if (root == lv_screen_active() || root == lv_layer_top()) return;
++    if (x3ii_focus_count > before || root == lv_screen_active() || root == lv_layer_top()) return;
+     if (!x3ii_is_focusable_widget(root)) return;
+     if (top_layer) {
+-        lv_area_t coords;
+-        lv_obj_get_coords(root, &coords);
+-        if (coords.y2 <= 36) return;
+-        if (coords.y1 >= BOARD_SCREEN_HEIGHT - 24 && lv_obj_get_height(root) <= 24) return;
++        lv_area_t c;
++        lv_obj_get_coords(root, &c);
++        if (c.y2 <= 36 || (c.y1 >= BOARD_SCREEN_HEIGHT - 24 && lv_obj_get_height(root) <= 24)) return;
+     }
      x3ii_focusables[x3ii_focus_count++] = root;
  }
  
 +static void x3ii_drop_tiny_focusables(void) {
 +    bool has_normal = false;
 +    for (int i = 0; i < x3ii_focus_count; i++) {
-+        int32_t w = lv_obj_get_width(x3ii_focusables[i]);
-+        int32_t h = lv_obj_get_height(x3ii_focusables[i]);
-+        if (w > 40 || h > 40) {
++        if (lv_obj_get_width(x3ii_focusables[i]) > 40 || lv_obj_get_height(x3ii_focusables[i]) > 40) {
 +            has_normal = true;
 +            break;
 +        }
@@ -26,16 +118,34 @@
 +
  static void x3ii_refresh_focusables(void) {
      lv_obj_t * act = lv_screen_active();
-     if (act != x3ii_last_screen) {
-@@ -880,6 +900,7 @@
-         x3ii_focus_idx = -1;
-         return;
-     }
+-    if (act != x3ii_last_screen) {
+-        x3ii_clear_focus_ring();
+-        x3ii_last_screen = act;
+-        x3ii_focus_idx = -1;
+-    }
++    if (act != x3ii_last_screen) { x3ii_clear_focus_ring(); x3ii_last_screen = act; x3ii_focus_idx = -1; }
+     x3ii_focus_count = 0;
+-    if (lv_layer_top()) {
+-        x3ii_collect_focusables(lv_layer_top(), true);
+-    }
+-    if (x3ii_focus_count == 0) {
+-        x3ii_collect_focusables(act, false);
+-    }
+-    if (x3ii_focus_count == 0) {
+-        x3ii_focus_idx = -1;
+-        return;
+-    }
++    if (lv_layer_top()) x3ii_collect_focusables(lv_layer_top(), true);
++    if (x3ii_focus_count == 0) x3ii_collect_focusables(act, false);
++    if (x3ii_focus_count == 0) { x3ii_focus_idx = -1; return; }
 +    x3ii_drop_tiny_focusables();
      for (int i = 0; i < x3ii_focus_count; i++) {
-         if (x3ii_focusables[i] == x3ii_focused_obj) {
-             x3ii_focus_idx = i;
-@@ -889,6 +910,16 @@
+-        if (x3ii_focusables[i] == x3ii_focused_obj) {
+-            x3ii_focus_idx = i;
+-            return;
+-        }
++        if (x3ii_focusables[i] == x3ii_focused_obj) { x3ii_focus_idx = i; return; }
+     }
      x3ii_focus_idx = -1;
  }
  
@@ -43,17 +153,86 @@
 +    lv_obj_t * act = lv_screen_active();
 +    if (!act || act == x3ii_last_screen) return;
 +    x3ii_refresh_focusables();
-+    if (x3ii_focus_count > 0) {
-+        x3ii_focus_idx = 0;
-+        x3ii_apply_focus_ring(x3ii_focusables[0]);
-+    }
++    if (x3ii_focus_count > 0) { x3ii_focus_idx = 0; x3ii_apply_focus_ring(x3ii_focusables[0]); }
 +}
 +
  static void x3ii_step_focus(int delta) {
      x3ii_refresh_focusables();
      if (x3ii_focus_count <= 0) return;
-@@ -975,6 +1006,7 @@
-             }
+@@ -898,9 +893,8 @@
+     x3ii_focus_idx = next;
+     lv_obj_t * target = x3ii_focusables[x3ii_focus_idx];
+     x3ii_apply_focus_ring(target);
+-    printf("x3ii_focus: %d/%d obj=%p (%dx%d)\n",
+-           x3ii_focus_idx + 1, x3ii_focus_count, (void *)target,
+-           (int)lv_obj_get_width(target), (int)lv_obj_get_height(target));
++    printf("x3ii_focus: %d/%d obj=%p (%dx%d)\n", x3ii_focus_idx + 1, x3ii_focus_count,
++           (void *)target, (int)lv_obj_get_width(target), (int)lv_obj_get_height(target));
+     fflush(stdout);
+ }
+ 
+@@ -909,8 +903,7 @@
+     if (x3ii_focus_idx < 0 || x3ii_focus_idx >= x3ii_focus_count) return;
+     lv_obj_t * target = x3ii_focusables[x3ii_focus_idx];
+     if (!target || !lv_obj_is_valid(target) || !lv_obj_is_visible(target)) return;
+-    printf("x3ii_click: %d/%d obj=%p\n",
+-           x3ii_focus_idx + 1, x3ii_focus_count, (void *)target);
++    printf("x3ii_click: %d/%d obj=%p\n", x3ii_focus_idx + 1, x3ii_focus_count, (void *)target);
+     fflush(stdout);
+     lv_obj_send_event(target, LV_EVENT_CLICKED, NULL);
+ }
+@@ -930,37 +923,16 @@
+     lv_display_trigger_activity(NULL);
+     printf("x3ii_key: event%d code=%u\n", dev_idx, (unsigned)code);
+     fflush(stdout);
+-
+-    if (code == KEY_VOLUMEUP) {
+-        x3ii_adjust_volume(2);
+-        return;
+-    }
+-    if (code == KEY_VOLUMEDOWN) {
+-        x3ii_adjust_volume(-2);
+-        return;
+-    }
++    if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) { x3ii_adjust_volume(code == KEY_VOLUMEUP ? 2 : -2); return; }
+     if (code == KEY_BACK || code == KEY_ESC) {
+-        if (gui_shell_quick_drawer_visible()) {
+-            close_quick_drawer();
+-        } else {
+-            nav_pop();
+-        }
+-        return;
+-    }
+-    if (code == KEY_MENU) {
+-        if (gui_shell_quick_drawer_visible()) close_quick_drawer();
+-        nav_reset_to_home();
++        if (gui_shell_quick_drawer_visible()) close_quick_drawer(); else nav_pop();
+         return;
+     }
++    if (code == KEY_MENU) { if (gui_shell_quick_drawer_visible()) close_quick_drawer(); nav_reset_to_home(); return; }
+     if (x3ii_transport_mode) return;
+-
+-    if (code == KEY_UP || code == KEY_LEFT || code == KEY_PREVIOUSSONG) {
+-        x3ii_step_focus(-1);
+-    } else if (code == KEY_DOWN || code == KEY_RIGHT || code == KEY_NEXTSONG) {
+-        x3ii_step_focus(1);
+-    } else if (code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE) {
+-        x3ii_click_focused();
+-    }
++    if (code == KEY_UP || code == KEY_LEFT || code == KEY_PREVIOUSSONG) x3ii_step_focus(-1);
++    else if (code == KEY_DOWN || code == KEY_RIGHT || code == KEY_NEXTSONG) x3ii_step_focus(1);
++    else if (code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE) x3ii_click_focused();
+ }
+ 
+ static void x3ii_keypad_read_cb(lv_indev_t * indev, lv_indev_data_t * data) {
+@@ -970,11 +942,10 @@
+         int fd = x3ii_keypad_fds[i];
+         if (fd < 0) continue;
+         while (read(fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
+-            if (ev.type == EV_KEY && ev.value == 1) {
+-                x3ii_handle_key_press(i, ev.code);
+-            }
++            if (ev.type == EV_KEY && ev.value == 1) x3ii_handle_key_press(i, ev.code);
          }
      }
 +    x3ii_sync_screen_focus();
