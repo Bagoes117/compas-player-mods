@@ -1,66 +1,64 @@
-sudo tee "$WORK/root/usr/bin/hiby_player.sh" >/dev/null << 'EOF'
-          #!/bin/sh
+name: Build xDuoo X3II
 
-          killall    hiby_player    &>/dev/null
-          killall -9 hiby_player    &>/dev/null
+on:
+  workflow_dispatch:
 
-          if [ -f "/usr/bin/batd" ]; then
-          killall    batd    &>/dev/null
-          killall -9 batd    &>/dev/null
-          /usr/bin/batd -v -s -t5 -o /mnt/sd_0/batlog.txt &
-          fi
+permissions:
+  contents: read
 
-          # Safe SD-card wrapper + diagnostic log directly on SD card
-          LOG="/tmp/compas_boot.log"
-          echo "=== compas wrapper start ===" > "$LOG"
-          ls -l /dev/mmcblk* >> "$LOG" 2>&1
-          mount >> "$LOG" 2>&1
+jobs:
+  build:
+    name: Build compas_player for xDuoo X3II
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
 
-          SD_MNT=""
-          if [ -f /mnt/sd_0/compas_player ]; then
-              SD_MNT="/mnt/sd_0"
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential cmake git patch python3 curl xz-utils pkg-config libsdl2-dev file
+
+      - name: Apply xDuoo X3II patch
+        run: |
+          if [ -f xduoo_x3ii_all.patch ]; then
+            git apply --check xduoo_x3ii_all.patch
+            git apply xduoo_x3ii_all.patch
           else
-              mkdir -p /tmp/sd_probe
-              for dev in /dev/mmcblk0p1 /dev/mmcblk0; do
-                  if [ -b "$dev" ] && mount -o rw "$dev" /tmp/sd_probe 2>>"$LOG"; then
-                      echo "Mounted $dev -> /tmp/sd_probe" >> "$LOG"
-                      SD_MNT="/tmp/sd_probe"
-                      break
-                  fi
-              done
+            echo "No xduoo_x3ii_all.patch found in repo root; building current tree."
           fi
-
-          rm -f /tmp/compas_player
-          if [ -n "$SD_MNT" ] && [ -f "$SD_MNT/compas_player" ]; then
-              echo "Found $SD_MNT/compas_player" >> "$LOG"
-              cp "$SD_MNT/compas_player" /tmp/compas_player
-              chmod +x /tmp/compas_player
-              ls -lh /tmp/compas_player >> "$LOG" 2>&1
-              echo "--- running compas_player ---" >> "$LOG"
-              /tmp/compas_player >> "$LOG" 2>&1
-              echo "--- exit code: $? ---" >> "$LOG"
+          if [ -f xduoo_x3ii_fb32_fix.patch ]; then
+            git apply --check xduoo_x3ii_fb32_fix.patch
+            git apply xduoo_x3ii_fb32_fix.patch
           else
-              echo "compas_player NOT FOUND on SD (SD_MNT=$SD_MNT)" >> "$LOG"
+            echo "No xduoo_x3ii_fb32_fix.patch found in repo root; skipping fb32 fix."
           fi
 
-          if [ -n "$SD_MNT" ] && [ -d "$SD_MNT" ]; then
-              cp "$LOG" "$SD_MNT/compas_boot.log" 2>/dev/null || true
-              sync
+      - name: Pre-clone compatible dr_libs commit
+        run: |
+          if [ ! -d dr_libs ]; then
+            git clone https://github.com/mackron/dr_libs.git dr_libs
+            git -C dr_libs checkout b55a0d9a30b91ad8901f89ecf05f76a33186c185
+            patch -p1 --forward --fuzz=0 -i patches/audio/dr/dr_libs_metadata_hardening.patch || true
           fi
-          [ "$SD_MNT" = "/tmp/sd_probe" ] && umount /tmp/sd_probe 2>/dev/null || true
 
-          /usr/bin/hiby_player
-          sleep 1
-          reboot
-          EOF
-          sudo chmod 755 "$WORK/root/usr/bin/hiby_player.sh"
+      - name: Install verified MIPS musl toolchain
+        run: |
+          toolchain_dir="$(scripts/tools/toolchain/install_mips_toolchain.sh "$RUNNER_TEMP")"
+          echo "$toolchain_dir/bin" >> "$GITHUB_PATH"
 
-          # Bump version.txt so updater always accepts the flash
-          sudo tee "$WORK/iso/version.txt" >/dev/null << 'VEOF'
+      - name: Build player binary
+        run: |
+          set -euo pipefail
+          make -j2 target BOARD=xduoo_x3ii
+          test -s compas_player_target_xduoo_x3ii
+          file compas_player_target_xduoo_x3ii
+          mipsel-linux-musl-readelf -h compas_player_target_xduoo_x3ii | grep 'Machine:.*MIPS' >/dev/null
 
-
-          version={
-                  name=x3ii
-                  ver=2026-12-26T15:30:00+08:00
-          }
-          VEOF
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: compas-player-xduoo-x3ii
+          if-no-files-found: error
+          path: compas_player_target_xduoo_x3ii
