@@ -1,0 +1,16 @@
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -929,7 +929,12 @@
+         return;
+     }
+     if (code == KEY_MENU) { if (gui_shell_quick_drawer_visible()) close_quick_drawer(); nav_reset_to_home(); return; }
+-    if (x3ii_transport_mode) return;
++    if (x3ii_transport_mode || (gui_player_get_screen() && lv_screen_active() == gui_player_get_screen())) {
++        if (code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE) toggle_play_pause();
++        else if (code == KEY_UP || code == KEY_LEFT || code == KEY_PREVIOUSSONG) gui_player_step_manual(-1);
++        else if (code == KEY_DOWN || code == KEY_RIGHT || code == KEY_NEXTSONG) gui_player_step_manual(1);
++        return;
++    }
+     if (code == KEY_UP || code == KEY_LEFT || code == KEY_PREVIOUSSONG) x3ii_step_focus(-1);
+     else if (code == KEY_DOWN || code == KEY_RIGHT || code == KEY_NEXTSONG) x3ii_step_focus(1);
+     else if (code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE) x3ii_click_focused();
