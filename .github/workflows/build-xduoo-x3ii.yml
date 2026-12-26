@@ -20,38 +20,18 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             build-essential cmake git patch python3 curl xz-utils pkg-config libsdl2-dev file
 
-      - name: Apply xDuoo X3II patch
+      - name: Apply xDuoo X3II patches
         run: |
-          if [ -f xduoo_x3ii_all.patch ]; then
-            git apply --check xduoo_x3ii_all.patch
-            git apply xduoo_x3ii_all.patch
-          else
-            echo "No xduoo_x3ii_all.patch found in repo root; building current tree."
-          fi
-          if [ -f xduoo_x3ii_fb32_fix.patch ]; then
-            git apply --check xduoo_x3ii_fb32_fix.patch
-            git apply xduoo_x3ii_fb32_fix.patch
-          else
-            echo "No xduoo_x3ii_fb32_fix.patch found in repo root; skipping fb32 fix."
-          fi
-          if [ -f xduoo_x3ii_input_ui_fix.patch ]; then
-            git apply --check xduoo_x3ii_input_ui_fix.patch
-            git apply xduoo_x3ii_input_ui_fix.patch
-          else
-            echo "No xduoo_x3ii_input_ui_fix.patch found in repo root; skipping input/ui fix."
-          fi
-          if [ -f xduoo_x3ii_keypad_fix2.patch ]; then
-            git apply --check xduoo_x3ii_keypad_fix2.patch
-            git apply xduoo_x3ii_keypad_fix2.patch
-          else
-            echo "No xduoo_x3ii_keypad_fix2.patch found in repo root; skipping keypad fix2."
-          fi
-          if [ -f xduoo_x3ii_visible_focus_fix.patch ]; then
-            git apply --check xduoo_x3ii_visible_focus_fix.patch
-            git apply xduoo_x3ii_visible_focus_fix.patch
-          else
-            echo "No xduoo_x3ii_visible_focus_fix.patch found in repo root; skipping visible focus fix."
-          fi
+          set -euo pipefail
+          for p in \
+            xduoo_x3ii_all.patch \
+            xduoo_x3ii_fb32_fix.patch \
+            xduoo_x3ii_complete_fix.patch \
+            xduoo_x3ii_skip_setup.patch; do
+            echo "=== Applying $p ==="
+            git apply --check "$p"
+            git apply "$p"
+          done
 
       - name: Pre-clone compatible dr_libs commit
         run: |
