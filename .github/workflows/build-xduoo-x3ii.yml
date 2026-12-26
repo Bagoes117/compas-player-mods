@@ -40,6 +40,12 @@ jobs:
           else
             echo "No xduoo_x3ii_input_ui_fix.patch found in repo root; skipping input/ui fix."
           fi
+          if [ -f xduoo_x3ii_keypad_fix2.patch ]; then
+            git apply --check xduoo_x3ii_keypad_fix2.patch
+            git apply xduoo_x3ii_keypad_fix2.patch
+          else
+            echo "No xduoo_x3ii_keypad_fix2.patch found in repo root; skipping keypad fix2."
+          fi
 
       - name: Pre-clone compatible dr_libs commit
         run: |
