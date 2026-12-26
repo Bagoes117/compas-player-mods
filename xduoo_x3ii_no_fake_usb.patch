@@ -1,0 +1,14 @@
+--- a/src/hardware/usb/usb_audio_output.c
++++ b/src/hardware/usb/usb_audio_output.c
+@@ -12,6 +12,11 @@
+  * as the first pcmC<N>D0p node with N != 0. "plughw" wraps the raw card in ALSA's
+  * rate/format conversion plugin to accommodate arbitrary external DAC sample rates. */
+ bool usb_audio_output_is_connected(char * out, size_t out_size) {
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    (void) out;
++    (void) out_size;
++    return false;
++#endif
+     DIR * d = opendir(DEV_SND_DIR);
+     if (!d) return false;
+ 
