@@ -1,0 +1,94 @@
+--- a/src/audio/output/audio_output.c
++++ b/src/audio/output/audio_output.c
+@@ -612,7 +612,20 @@
+         printf("x3ii_mixer: card=%d ctls=%u\n", ALSA_CARD, nctl);
+         for (unsigned int i = 0; i < nctl && i < 32; i++) {
+             struct mixer_ctl * ctl = mixer_get_ctl(xm, i);
+-            if (ctl) printf("x3ii_mixer: [%u] %s = %d\n", i, mixer_ctl_get_name(ctl), mixer_ctl_get_value(ctl, 0));
++            if (!ctl) continue;
++            enum mixer_ctl_type t = mixer_ctl_get_type(ctl);
++            if (t == MIXER_CTL_TYPE_INT)
++                printf("x3ii_mixer: [%u] %s type=INT val=%d range=[%d..%d]\n", i, mixer_ctl_get_name(ctl),
++                       mixer_ctl_get_value(ctl, 0), mixer_ctl_get_range_min(ctl), mixer_ctl_get_range_max(ctl));
++            else if (t == MIXER_CTL_TYPE_ENUM) {
++                unsigned int ne = mixer_ctl_get_num_enums(ctl);
++                printf("x3ii_mixer: [%u] %s type=ENUM val=%d ne=%u", i, mixer_ctl_get_name(ctl), mixer_ctl_get_value(ctl, 0), ne);
++                for (unsigned int e = 0; e < ne && e < 8; e++)
++                    printf(" %u=%s", e, mixer_ctl_get_enum_string(ctl, e));
++                printf("\n");
++            } else {
++                printf("x3ii_mixer: [%u] %s type=%d val=%d\n", i, mixer_ctl_get_name(ctl), (int) t, mixer_ctl_get_value(ctl, 0));
++            }
+         }
+         fflush(stdout);
+     }
+@@ -962,9 +975,30 @@
+          * Verify the full frame count was accepted; a short or negative
+          * return means the device had an error (underrun, hw reset, etc.) */
+         int ret = diag_pcm_writei(alsa_pcm, buf, (unsigned int) frames);
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++        static unsigned int x3ii_wcnt = 0, x3ii_ecnt = 0;
++        if (x3ii_wcnt < 5) {
++            x3ii_wcnt++;
++            printf("x3ii_write: n=%u frames=%u ret=%d ch=%u s=[%d,%d,%d,%d,%d,%d,%d,%d]\n",
++                   x3ii_wcnt, (unsigned int) frames, ret, channels,
++                   frames > 0 ? buf[0] : 0, (frames * channels) > 1 ? buf[1] : 0,
++                   (frames * channels) > 2 ? buf[2] : 0, (frames * channels) > 3 ? buf[3] : 0,
++                   (frames * channels) > 4 ? buf[4] : 0, (frames * channels) > 5 ? buf[5] : 0,
++                   (frames * channels) > 6 ? buf[6] : 0, (frames * channels) > 7 ? buf[7] : 0);
++            fflush(stdout);
++        }
++#endif
+         if (ret < 0 || (unsigned int) ret != (unsigned int) frames) {
+             uint64_t written = (ret > 0) ? (uint64_t) ret : 0;
+             if (out_frames_written) *out_frames_written = written;
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++            if (x3ii_ecnt < 20) {
++                x3ii_ecnt++;
++                printf("x3ii_write_err: #%u ret=%d want=%u err=%s\n", x3ii_ecnt, ret,
++                       (unsigned int) frames, ret < 0 ? pcm_get_error(alsa_pcm) : "short");
++                fflush(stdout);
++            }
++#endif
+             DBG_LOG("audio_output: pcm_writei returned %d (wanted %u written=%" PRIu64 "): %s\n",
+                     ret, (unsigned int) frames, written,
+                     ret < 0 ? pcm_get_error(alsa_pcm) : "short write");
+@@ -1223,10 +1257,20 @@
+     if (!mixer) return false;
+     if (!left_ctl) left_ctl = mixer_get_ctl_by_name(mixer, "Left Playback Volume");
+     if (!right_ctl) right_ctl = mixer_get_ctl_by_name(mixer, "Right Playback Volume");
+-    if (left_ctl && raw_left != last_left && mixer_ctl_set_value(left_ctl, 0, raw_left) == 0)
+-        last_left = raw_left;
+-    if (right_ctl && raw_right != last_right && mixer_ctl_set_value(right_ctl, 0, raw_right) == 0)
+-        last_right = raw_right;
++    int rc_l = 0, rc_r = 0;
++    if (left_ctl && raw_left != last_left) {
++        rc_l = mixer_ctl_set_value(left_ctl, 0, raw_left);
++        if (rc_l == 0) last_left = raw_left;
++    }
++    if (right_ctl && raw_right != last_right) {
++        rc_r = mixer_ctl_set_value(right_ctl, 0, raw_right);
++        if (rc_r == 0) last_right = raw_right;
++    }
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    printf("x3ii_vol: req=(%d,%d) write=(%d,%d) rc=(%d,%d)\n",
++           requested_raw_left, requested_raw_right, raw_left, raw_right, rc_l, rc_r);
++    fflush(stdout);
++#endif
+     return (!left_ctl || last_left == raw_left) && (!right_ctl || last_right == raw_right);
+ }
+ 
+@@ -1283,7 +1327,12 @@
+     if (!port_ctl) return; /* no such control -- R1/host; safe no-op either way */
+ 
+     if (port == last_port && !force) return;
+-    if (mixer_ctl_set_value(port_ctl, 0, port) == 0) last_port = port;
++    int prc = mixer_ctl_set_value(port_ctl, 0, port);
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    printf("x3ii_port: set=%d force=%d rc=%d\n", port, force ? 1 : 0, prc);
++    fflush(stdout);
++#endif
++    if (prc == 0) last_port = port;
+ }
+ 
+ static pthread_once_t volume_worker_once = PTHREAD_ONCE_INIT;
