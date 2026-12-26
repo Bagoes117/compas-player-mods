@@ -1,0 +1,33 @@
+--- a/src/core/persistence/settings.c
++++ b/src/core/persistence/settings.c
+@@ -514,8 +514,13 @@
+     out->channel_balance = 0;
+     out->native_play_through_folders = false;
+     out->native_play_through_albums = false;
++#ifdef BOARD_XDUOO_X3II
++    out->setup_complete = true;
++    out->setup_intro_played = true;
++#else
+     out->setup_complete = false;
+     out->setup_intro_played = false;
++#endif
+     out->setup_step = 0;
+     memset(out->setup_plugin_ids, 0, sizeof(out->setup_plugin_ids));
+     out->setup_layout_plugin_id[0] = '\0';
+--- a/src/ui/settings/setup/gui_setup.c
++++ b/src/ui/settings/setup/gui_setup.c
+@@ -1223,6 +1223,14 @@
+ }
+ 
+ bool gui_setup_show_if_needed(void) {
++#ifdef BOARD_XDUOO_X3II
++    if (!current_settings.setup_complete) {
++        current_settings.setup_complete = true;
++        current_settings.setup_intro_played = true;
++        settings_save(&current_settings);
++    }
++    return false;
++#endif
+     if (current_settings.setup_complete) return false;
+     if (setup_screen) return true;
+     if (!setup_started) {
