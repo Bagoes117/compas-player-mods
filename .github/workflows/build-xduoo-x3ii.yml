@@ -34,6 +34,12 @@ jobs:
           else
             echo "No xduoo_x3ii_fb32_fix.patch found in repo root; skipping fb32 fix."
           fi
+          if [ -f xduoo_x3ii_input_ui_fix.patch ]; then
+            git apply --check xduoo_x3ii_input_ui_fix.patch
+            git apply xduoo_x3ii_input_ui_fix.patch
+          else
+            echo "No xduoo_x3ii_input_ui_fix.patch found in repo root; skipping input/ui fix."
+          fi
 
       - name: Pre-clone compatible dr_libs commit
         run: |
