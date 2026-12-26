@@ -1,0 +1,62 @@
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -862,6 +862,26 @@
+     x3ii_focusables[x3ii_focus_count++] = root;
+ }
+ 
++static void x3ii_drop_tiny_focusables(void) {
++    bool has_normal = false;
++    for (int i = 0; i < x3ii_focus_count; i++) {
++        int32_t w = lv_obj_get_width(x3ii_focusables[i]);
++        int32_t h = lv_obj_get_height(x3ii_focusables[i]);
++        if (w > 40 || h > 40) {
++            has_normal = true;
++            break;
++        }
++    }
++    if (!has_normal) return;
++    int kept = 0;
++    for (int i = 0; i < x3ii_focus_count; i++) {
++        lv_obj_t * obj = x3ii_focusables[i];
++        if (lv_obj_get_width(obj) <= 36 && lv_obj_get_height(obj) <= 36) continue;
++        x3ii_focusables[kept++] = obj;
++    }
++    if (kept > 0) x3ii_focus_count = kept;
++}
++
+ static void x3ii_refresh_focusables(void) {
+     lv_obj_t * act = lv_screen_active();
+     if (act != x3ii_last_screen) {
+@@ -880,6 +900,7 @@
+         x3ii_focus_idx = -1;
+         return;
+     }
++    x3ii_drop_tiny_focusables();
+     for (int i = 0; i < x3ii_focus_count; i++) {
+         if (x3ii_focusables[i] == x3ii_focused_obj) {
+             x3ii_focus_idx = i;
+@@ -889,6 +910,16 @@
+     x3ii_focus_idx = -1;
+ }
+ 
++static void x3ii_sync_screen_focus(void) {
++    lv_obj_t * act = lv_screen_active();
++    if (!act || act == x3ii_last_screen) return;
++    x3ii_refresh_focusables();
++    if (x3ii_focus_count > 0) {
++        x3ii_focus_idx = 0;
++        x3ii_apply_focus_ring(x3ii_focusables[0]);
++    }
++}
++
+ static void x3ii_step_focus(int delta) {
+     x3ii_refresh_focusables();
+     if (x3ii_focus_count <= 0) return;
+@@ -975,6 +1006,7 @@
+             }
+         }
+     }
++    x3ii_sync_screen_focus();
+     data->key = 0;
+     data->state = LV_INDEV_STATE_RELEASED;
+ }
