@@ -22,38 +22,45 @@
          }
          fflush(stdout);
      }
-@@ -962,9 +975,30 @@
+@@ -891,6 +904,27 @@
+     return true;
+ }
+ 
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++static void x3ii_log_write(const int16_t * buf, uint64_t frames, unsigned int channels, int ret, struct pcm * pcm) {
++    static unsigned int wcnt = 0, ecnt = 0;
++    if (wcnt < 5) {
++        wcnt++;
++        uint64_t n = frames * channels;
++        printf("x3ii_write: n=%u frames=%u ret=%d ch=%u s=[%d,%d,%d,%d,%d,%d,%d,%d]\n",
++               wcnt, (unsigned int) frames, ret, channels,
++               n > 0 ? buf[0] : 0, n > 1 ? buf[1] : 0, n > 2 ? buf[2] : 0, n > 3 ? buf[3] : 0,
++               n > 4 ? buf[4] : 0, n > 5 ? buf[5] : 0, n > 6 ? buf[6] : 0, n > 7 ? buf[7] : 0);
++        fflush(stdout);
++    }
++    if ((ret < 0 || (unsigned int) ret != (unsigned int) frames) && ecnt < 20) {
++        ecnt++;
++        printf("x3ii_write_err: #%u ret=%d want=%u err=%s\n", ecnt, ret,
++               (unsigned int) frames, ret < 0 ? pcm_get_error(pcm) : "short");
++        fflush(stdout);
++    }
++}
++#endif
++
+ bool audio_output_write(const int16_t * buf, uint64_t frames, unsigned int channels, uint64_t * out_frames_written) {
+     if (out_frames_written) *out_frames_written = 0;
+     if (!caller_owns_output()) return false;
+@@ -962,6 +996,9 @@
           * Verify the full frame count was accepted; a short or negative
           * return means the device had an error (underrun, hw reset, etc.) */
          int ret = diag_pcm_writei(alsa_pcm, buf, (unsigned int) frames);
 +#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
-+        static unsigned int x3ii_wcnt = 0, x3ii_ecnt = 0;
-+        if (x3ii_wcnt < 5) {
-+            x3ii_wcnt++;
-+            printf("x3ii_write: n=%u frames=%u ret=%d ch=%u s=[%d,%d,%d,%d,%d,%d,%d,%d]\n",
-+                   x3ii_wcnt, (unsigned int) frames, ret, channels,
-+                   frames > 0 ? buf[0] : 0, (frames * channels) > 1 ? buf[1] : 0,
-+                   (frames * channels) > 2 ? buf[2] : 0, (frames * channels) > 3 ? buf[3] : 0,
-+                   (frames * channels) > 4 ? buf[4] : 0, (frames * channels) > 5 ? buf[5] : 0,
-+                   (frames * channels) > 6 ? buf[6] : 0, (frames * channels) > 7 ? buf[7] : 0);
-+            fflush(stdout);
-+        }
++        x3ii_log_write(buf, frames, channels, ret, alsa_pcm);
 +#endif
          if (ret < 0 || (unsigned int) ret != (unsigned int) frames) {
              uint64_t written = (ret > 0) ? (uint64_t) ret : 0;
              if (out_frames_written) *out_frames_written = written;
-+#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
-+            if (x3ii_ecnt < 20) {
-+                x3ii_ecnt++;
-+                printf("x3ii_write_err: #%u ret=%d want=%u err=%s\n", x3ii_ecnt, ret,
-+                       (unsigned int) frames, ret < 0 ? pcm_get_error(alsa_pcm) : "short");
-+                fflush(stdout);
-+            }
-+#endif
-             DBG_LOG("audio_output: pcm_writei returned %d (wanted %u written=%" PRIu64 "): %s\n",
-                     ret, (unsigned int) frames, written,
-                     ret < 0 ? pcm_get_error(alsa_pcm) : "short write");
-@@ -1223,10 +1257,20 @@
+@@ -1223,10 +1260,20 @@
      if (!mixer) return false;
      if (!left_ctl) left_ctl = mixer_get_ctl_by_name(mixer, "Left Playback Volume");
      if (!right_ctl) right_ctl = mixer_get_ctl_by_name(mixer, "Right Playback Volume");
@@ -78,7 +85,7 @@
      return (!left_ctl || last_left == raw_left) && (!right_ctl || last_right == raw_right);
  }
  
-@@ -1283,7 +1327,12 @@
+@@ -1283,7 +1330,12 @@
      if (!port_ctl) return; /* no such control -- R1/host; safe no-op either way */
  
      if (port == last_port && !force) return;
