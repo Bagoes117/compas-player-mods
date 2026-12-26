@@ -1,0 +1,44 @@
+--- a/src/audio/output/audio_output.c
++++ b/src/audio/output/audio_output.c
+@@ -603,7 +603,29 @@
+         return false;
+     }
+ #endif
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    static bool x3ii_mixer_dumped = false;
++    if (!x3ii_mixer_dumped) {
++        x3ii_mixer_dumped = true;
++        struct mixer * xm = get_alsa_mixer();
++        unsigned int nctl = xm ? mixer_get_num_ctls(xm) : 0;
++        printf("x3ii_mixer: card=%d ctls=%u\n", ALSA_CARD, nctl);
++        for (unsigned int i = 0; i < nctl && i < 32; i++) {
++            struct mixer_ctl * ctl = mixer_get_ctl(xm, i);
++            if (ctl) printf("x3ii_mixer: [%u] %s = %d\n", i, mixer_ctl_get_name(ctl), mixer_ctl_get_value(ctl, 0));
++        }
++        fflush(stdout);
++    }
++#endif
+     alsa_pcm = open_local_pcm(&config);
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    printf("x3ii_audio: ch=%u rate=%u fmt=%d period=%u count=%u ready=%d err=%s\n",
++           config.channels, config.rate, (int) config.format,
++           config.period_size, config.period_count,
++           (alsa_pcm && pcm_is_ready(alsa_pcm)) ? 1 : 0,
++           alsa_pcm ? pcm_get_error(alsa_pcm) : "NULL");
++    fflush(stdout);
++#endif
+     if (!alsa_pcm || !pcm_is_ready(alsa_pcm)) {
+         DBG_LOG("audio_output: pcm_open failed (format=%d): %s\n", (int) config.format,
+                 alsa_pcm ? pcm_get_error(alsa_pcm) : "unknown");
+@@ -723,6 +745,11 @@
+     if (target == OUTPUT_TARGET_LOCAL && want_s24 && s24_known && !dop) {
+         want_s24 = false;
+     }
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    if (target == OUTPUT_TARGET_LOCAL && !dop) {
++        want_s24 = false;
++    }
++#endif
+     if (dop) {
+         want_s24 = true;
+         low_latency = false;
