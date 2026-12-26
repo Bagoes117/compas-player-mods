@@ -1,6 +1,6 @@
 --- a/src/app/main.c
 +++ b/src/app/main.c
-@@ -781,59 +781,219 @@
+@@ -781,59 +781,220 @@
  #else
  #if defined(BOARD_XDUOO_X3II)
  #include <linux/input.h>
@@ -162,6 +162,7 @@
 +}
 +
 +static void x3ii_handle_key_press(int dev_idx, unsigned short code) {
++    lv_display_trigger_activity(NULL);
 +    printf("x3ii_key: event%d code=%u\n", dev_idx, (unsigned)code);
 +    fflush(stdout);
 +
@@ -247,7 +248,7 @@
      x3ii_keypad_group = lv_group_create();
      lv_group_set_default(x3ii_keypad_group);
  
-@@ -843,7 +1003,8 @@
+@@ -843,7 +1004,8 @@
      lv_indev_set_group(x3ii_keypad_indev, x3ii_keypad_group);
      lv_indev_set_display(x3ii_keypad_indev, disp);
      boot_checkpoint("x3ii keypad setup done");
