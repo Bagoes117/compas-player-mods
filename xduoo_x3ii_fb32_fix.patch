@@ -8,11 +8,10 @@
  #endif
  
  #include "../core/system/runtime/board_config.h"
-@@ -748,6 +749,121 @@
+@@ -878,10 +879,137 @@
  }
+ #endif
  
- #ifdef HOST_BUILD
-+
 +#if defined(BOARD_XDUOO_X3II)
 +static int x3ii_fb_fd = -1;
 +static struct fb_fix_screeninfo x3ii_finfo;
@@ -67,8 +66,7 @@
 +    if (lv_display_flush_is_last(disp)) {
 +        int pan_rc = ioctl(x3ii_fb_fd, FBIOPAN_DISPLAY, &x3ii_vinfo);
 +        if (!x3ii_pan_logged) {
-+            printf("x3ii_fb_flush: first FBIOPAN_DISPLAY rc=%d errno=%d (%dx%d)
-+",
++            printf("x3ii_fb_flush: first FBIOPAN_DISPLAY rc=%d errno=%d (%dx%d)\n",
 +                   pan_rc, pan_rc < 0 ? errno : 0, (int)x3ii_vinfo.xres, (int)x3ii_vinfo.yres);
 +            fflush(stdout);
 +            x3ii_pan_logged = true;
@@ -107,8 +105,7 @@
 +    }
 +
 +    printf("x3ii_fb_init: %ux%u (virt %ux%u) bpp=%u stride=%u smem=%u "
-+           "r=%u/%u g=%u/%u b=%u/%u a=%u/%u
-+",
++           "r=%u/%u g=%u/%u b=%u/%u a=%u/%u\n",
 +           x3ii_vinfo.xres, x3ii_vinfo.yres,
 +           x3ii_vinfo.xres_virtual, x3ii_vinfo.yres_virtual,
 +           x3ii_vinfo.bits_per_pixel, x3ii_finfo.line_length, x3ii_finfo.smem_len,
@@ -128,9 +125,6 @@
 +#endif /* BOARD_XDUOO_X3II */
 +
  static lv_display_t * init_display_and_input(void) {
-     printf("Initializing Host Build (SDL2 Simulation at %dx%d)...\n", SCREEN_WIDTH, SCREEN_HEIGHT);
- 
-@@ -882,6 +998,21 @@
      printf("Initializing Target Build (Linux Framebuffer and EVDEV touch)...\n");
  
      /* Create Framebuffer display */
@@ -152,7 +146,7 @@
      boot_checkpoint("lv_linux_fbdev_create begin");
      lv_display_t * disp = lv_linux_fbdev_create();
      if (!disp) {
-@@ -902,6 +1033,7 @@
+@@ -902,6 +1030,7 @@
          return NULL;
      }
      boot_checkpoint("lv_linux_fbdev_set_file done");
