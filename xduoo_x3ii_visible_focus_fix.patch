@@ -1,0 +1,35 @@
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -846,16 +846,26 @@
+             x3ii_last_lv_key = lv_key;
+             x3ii_last_key_pressed = (ev.value != 0);
+             if (ev.value == 1 && x3ii_keypad_group && lv_group_get_obj_count(x3ii_keypad_group) > 0) {
+-                if (lv_key == LV_KEY_NEXT) {
+-                    lv_group_focus_next(x3ii_keypad_group);
+-                } else if (lv_key == LV_KEY_PREV) {
+-                    lv_group_focus_prev(x3ii_keypad_group);
++                uint32_t max_tries = lv_group_get_obj_count(x3ii_keypad_group);
++                lv_obj_t * act = lv_screen_active();
++                if (lv_key == LV_KEY_NEXT || lv_key == LV_KEY_PREV) {
++                    for (uint32_t tries = 0; tries < max_tries; tries++) {
++                        if (lv_key == LV_KEY_NEXT) lv_group_focus_next(x3ii_keypad_group);
++                        else lv_group_focus_prev(x3ii_keypad_group);
++                        lv_obj_t * cand = lv_group_get_focused(x3ii_keypad_group);
++                        if (cand && lv_obj_get_screen(cand) == act && lv_obj_is_visible(cand)) {
++                            break;
++                        }
++                    }
+                 } else if (lv_key == LV_KEY_ENTER) {
+                     lv_obj_t * foc = lv_group_get_focused(x3ii_keypad_group);
+-                    if (foc) {
+-                        printf("x3ii_key: clicking focused %p\n", (void *)foc);
++                    if (foc && lv_obj_get_screen(foc) == act && lv_obj_is_visible(foc)) {
++                        printf("x3ii_key: clicking visible focused %p\n", (void *)foc);
+                         fflush(stdout);
+                         lv_obj_send_event(foc, LV_EVENT_CLICKED, NULL);
++                    } else {
++                        printf("x3ii_key: ignored click on hidden/offscreen %p\n", (void *)foc);
++                        fflush(stdout);
+                     }
+                 }
+             }
