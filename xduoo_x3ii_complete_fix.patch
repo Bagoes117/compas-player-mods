@@ -256,10 +256,10 @@
  static void init_touch(lv_display_t * disp) {
 --- a/src/ui/settings/setup/gui_setup_widgets.c
 +++ b/src/ui/settings/setup/gui_setup_widgets.c
-@@ -264,6 +264,9 @@
- #if defined(BOARD_XDUOO_X3II)
-     return;
- #endif
+@@ -261,6 +261,9 @@ static void journey_chip_size_cb(lv_event_t * event) {
+ 
+ /* The steps ahead, on the welcome page; the current one is outlined. */
+ void setup_add_journey(void) {
 +#if defined(BOARD_XDUOO_X3II)
 +    return;
 +#endif
