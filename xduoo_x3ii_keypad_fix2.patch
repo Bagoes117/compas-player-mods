@@ -1,0 +1,84 @@
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -835,20 +835,37 @@
+         while (read(fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
+             if (ev.type != EV_KEY) continue;
+             uint32_t lv_key = x3ii_map_evdev_to_lv_key(ev.code);
+-            if (ev.value == 1 || ev.value == 0) {
+-                printf("x3ii_key: event%d code=%u val=%d -> lv=0x%x\n",
+-                       i, (unsigned)ev.code, (int)ev.value, (unsigned)lv_key);
++            if (ev.value == 1 && lv_key != 0) {
++                lv_obj_t * foc = x3ii_keypad_group ? lv_group_get_focused(x3ii_keypad_group) : NULL;
++                uint32_t cnt = x3ii_keypad_group ? lv_group_get_obj_count(x3ii_keypad_group) : 0;
++                printf("x3ii_key: event%d code=%u -> lv=0x%x (group_cnt=%u focused=%p)\n",
++                       i, (unsigned)ev.code, (unsigned)lv_key, (unsigned)cnt, (void *)foc);
+                 fflush(stdout);
+             }
+             if (!lv_key) continue;
+             x3ii_last_lv_key = lv_key;
+             x3ii_last_key_pressed = (ev.value != 0);
++            if (ev.value == 1 && x3ii_keypad_group && lv_group_get_obj_count(x3ii_keypad_group) > 0) {
++                if (lv_key == LV_KEY_NEXT) {
++                    lv_group_focus_next(x3ii_keypad_group);
++                } else if (lv_key == LV_KEY_PREV) {
++                    lv_group_focus_prev(x3ii_keypad_group);
++                } else if (lv_key == LV_KEY_ENTER) {
++                    lv_obj_t * foc = lv_group_get_focused(x3ii_keypad_group);
++                    if (foc) {
++                        printf("x3ii_key: clicking focused %p\n", (void *)foc);
++                        fflush(stdout);
++                        lv_obj_send_event(foc, LV_EVENT_CLICKED, NULL);
++                    }
++                }
++            }
+             got_event = true;
+             break; /* deliver one key transition per read tick */
+         }
+     }
++    (void) x3ii_last_key_pressed;
+     data->key = x3ii_last_lv_key;
+-    data->state = x3ii_last_key_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
++    data->state = LV_INDEV_STATE_RELEASED;
+ }
+ 
+ static void init_touch(lv_display_t * disp) {
+--- a/src/ui/settings/setup/gui_setup.c
++++ b/src/ui/settings/setup/gui_setup.c
+@@ -172,6 +172,11 @@
+     lv_obj_align(caption, LV_ALIGN_CENTER, 0, 0);
+     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+     lv_obj_remove_flag(caption, LV_OBJ_FLAG_SCROLLABLE);
++#if defined(BOARD_XDUOO_X3II)
++    if (lv_group_get_default()) {
++        lv_group_add_obj(lv_group_get_default(), obj);
++    }
++#endif
+     return obj;
+ }
+ 
+@@ -871,7 +876,12 @@
+     setup_add_brand_wordmark(setup_body);
+     setup_add_journey();
+     setup_button(setup_body, selected_language_name(), false, language_open_cb);
+-    setup_button(footer, TR("Get started"), true, next_cb);
++    lv_obj_t * start_btn = setup_button(footer, TR("Get started"), true, next_cb);
++#if defined(BOARD_XDUOO_X3II)
++    if (lv_group_get_default() && start_btn) {
++        lv_group_focus_obj(start_btn);
++    }
++#endif
+ }
+ 
+ static void build_gestures_step(lv_obj_t * footer) {
+--- a/src/ui/settings/setup/gui_setup_widgets.c
++++ b/src/ui/settings/setup/gui_setup_widgets.c
+@@ -261,6 +261,9 @@
+ 
+ /* The steps ahead, on the welcome page; the current one is outlined. */
+ void setup_add_journey(void) {
++#if defined(BOARD_XDUOO_X3II)
++    return;
++#endif
+     const lv_font_t * icon_font = gui_theme_font(GUI_FONT_ROLE_ROW);
+     int32_t icon_column_width = BOARD_SCALE_PX(32);
+     for (size_t i = 0; i < sizeof(journey_icons) / sizeof(journey_icons[0]); ++i) {
