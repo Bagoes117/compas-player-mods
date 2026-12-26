@@ -30,10 +30,17 @@ jobs:
             xduoo_x3ii_skip_setup.patch \
             xduoo_x3ii_focus_polish.patch \
             xduoo_x3ii_audio_fix.patch \
-            xduoo_x3ii_transport_fix.patch; do
-            echo "=== Applying $p ==="
-            git apply --check "$p"
-            git apply "$p"
+            xduoo_x3ii_transport_fix.patch \
+            xduoo_x3ii_audio_diag2.patch
+          do
+            if [ -f "$p" ]; then
+              echo "Applying $p..."
+              git apply --check "$p"
+              git apply "$p"
+            else
+              echo "Missing required patch: $p"
+              exit 1
+            fi
           done
 
       - name: Pre-clone compatible dr_libs commit
