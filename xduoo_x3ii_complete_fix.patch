@@ -1,6 +1,6 @@
 --- a/src/app/main.c
 +++ b/src/app/main.c
-@@ -781,59 +781,216 @@
+@@ -781,59 +781,219 @@
  #else
  #if defined(BOARD_XDUOO_X3II)
  #include <linux/input.h>
@@ -72,24 +72,29 @@
 +    int32_t w = lv_obj_get_width(obj);
 +    int32_t h = lv_obj_get_height(obj);
 +    if (w < 16 || h < 14) return false;
-+    /* Ignore full-screen container backdrops */
-+    if (w >= BOARD_SCREEN_WIDTH && h >= BOARD_SCREEN_HEIGHT) return false;
++    /* Ignore full-screen or full-content container backdrops */
++    if (w >= BOARD_SCREEN_WIDTH - 4 && h >= BOARD_SCREEN_HEIGHT - 80) return false;
 +    return true;
 +}
 +
-+static void x3ii_collect_focusables(lv_obj_t * root) {
++static void x3ii_collect_focusables(lv_obj_t * root, bool top_layer) {
 +    if (!root || !lv_obj_is_valid(root) || x3ii_focus_count >= X3II_MAX_FOCUSABLES) return;
 +    if (!lv_obj_is_visible(root)) return;
 +
-+    if (root != lv_screen_active() && root != lv_layer_top() && x3ii_is_focusable_widget(root)) {
-+        x3ii_focusables[x3ii_focus_count++] = root;
-+        return;
-+    }
-+
++    int before = x3ii_focus_count;
 +    uint32_t cnt = lv_obj_get_child_count(root);
 +    for (uint32_t i = 0; i < cnt && x3ii_focus_count < X3II_MAX_FOCUSABLES; i++) {
-+        x3ii_collect_focusables(lv_obj_get_child(root, (int32_t)i));
++        x3ii_collect_focusables(lv_obj_get_child(root, (int32_t)i), top_layer);
 +    }
++    if (x3ii_focus_count > before) return;
++    if (root == lv_screen_active() || root == lv_layer_top()) return;
++    if (!x3ii_is_focusable_widget(root)) return;
++    if (top_layer) {
++        lv_area_t coords;
++        lv_obj_get_coords(root, &coords);
++        if (coords.y2 <= 36) return;
++    }
++    x3ii_focusables[x3ii_focus_count++] = root;
 +}
 +
 +static void x3ii_refresh_focusables(void) {
@@ -100,11 +105,11 @@
 +        x3ii_focus_idx = -1;
 +    }
 +    x3ii_focus_count = 0;
-+    if (gui_shell_quick_drawer_visible()) {
-+        x3ii_collect_focusables(lv_layer_top());
++    if (lv_layer_top()) {
++        x3ii_collect_focusables(lv_layer_top(), true);
 +    }
 +    if (x3ii_focus_count == 0) {
-+        x3ii_collect_focusables(act);
++        x3ii_collect_focusables(act, false);
 +    }
 +    if (x3ii_focus_count == 0) {
 +        x3ii_focus_idx = -1;
@@ -116,9 +121,7 @@
 +            return;
 +        }
 +    }
-+    if (x3ii_focus_idx < 0 || x3ii_focus_idx >= x3ii_focus_count) {
-+        x3ii_focus_idx = x3ii_focus_count - 1;
-+    }
++    x3ii_focus_idx = -1;
 +}
 +
 +static void x3ii_step_focus(int delta) {
@@ -244,7 +247,7 @@
      x3ii_keypad_group = lv_group_create();
      lv_group_set_default(x3ii_keypad_group);
  
-@@ -843,7 +1000,8 @@
+@@ -843,7 +1003,8 @@
      lv_indev_set_group(x3ii_keypad_indev, x3ii_keypad_group);
      lv_indev_set_display(x3ii_keypad_indev, disp);
      boot_checkpoint("x3ii keypad setup done");
