@@ -28,7 +28,9 @@ jobs:
             xduoo_x3ii_fb32_fix.patch \
             xduoo_x3ii_complete_fix.patch \
             xduoo_x3ii_skip_setup.patch \
-            xduoo_x3ii_focus_polish.patch; do
+            xduoo_x3ii_focus_polish.patch \
+            xduoo_x3ii_audio_fix.patch \
+            xduoo_x3ii_transport_fix.patch; do
             echo "=== Applying $p ==="
             git apply --check "$p"
             git apply "$p"
