@@ -1,6 +1,6 @@
 --- a/src/app/main.c
 +++ b/src/app/main.c
-@@ -781,59 +781,220 @@
+@@ -781,59 +781,221 @@
  #else
  #if defined(BOARD_XDUOO_X3II)
  #include <linux/input.h>
@@ -93,6 +93,7 @@
 +        lv_area_t coords;
 +        lv_obj_get_coords(root, &coords);
 +        if (coords.y2 <= 36) return;
++        if (coords.y1 >= BOARD_SCREEN_HEIGHT - 24 && lv_obj_get_height(root) <= 24) return;
 +    }
 +    x3ii_focusables[x3ii_focus_count++] = root;
 +}
@@ -248,7 +249,7 @@
      x3ii_keypad_group = lv_group_create();
      lv_group_set_default(x3ii_keypad_group);
  
-@@ -843,7 +1004,8 @@
+@@ -843,7 +1005,8 @@
      lv_indev_set_group(x3ii_keypad_indev, x3ii_keypad_group);
      lv_indev_set_display(x3ii_keypad_indev, disp);
      boot_checkpoint("x3ii keypad setup done");
