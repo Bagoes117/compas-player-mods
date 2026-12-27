@@ -34,7 +34,8 @@ jobs:
             xduoo_x3ii_audio_diag2.patch \
             xduoo_x3ii_no_fake_usb.patch \
             xduoo_x3ii_bat_smooth.patch \
-            xduoo_x3ii_wake_fix.patch
+            xduoo_x3ii_wake_fix.patch \
+            xduoo_x3ii_keypad_v2.patch
           do
             if [ -f "$p" ]; then
               echo "Applying $p..."
