@@ -1,8 +1,85 @@
 diff --git a/src/ui/assets/assets.c b/src/ui/assets/assets.c
-index dbc5992..ff4ad68 100644
+index dbc5992..f424961 100644
 --- a/src/ui/assets/assets.c
 +++ b/src/ui/assets/assets.c
-@@ -154,6 +154,30 @@ static bool asset_resolve_plain(const char * relative_path, char * out, size_t o
+@@ -121,6 +121,76 @@ static bool asset_override_file(const char * relative_path, char * resolved, siz
+  * On HOST_BUILD, any relative result is absolutized against
+  * the process CWD so callers expecting absolute paths (like pill_row_apply_icon)
+  * receive genuine absolute paths for all layers. */
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++static const char * x3ii_theme2_alias(const char * rel) {
++    static const struct { const char * from; const char * to; } map[] = {
++        { "submenu/all_songs.png", "category/all.png" },
++        { "submenu/albums.png", "category/album.png" },
++        { "submenu/artists.png", "category/artist.png" },
++        { "submenu/album_artist.png", "category/album_artist.png" },
++        { "submenu/genres.png", "category/genre.png" },
++        { "submenu/files.png", "category/explorer.png" },
++        { "submenu/favorites.png", "sub_back/btn_collect.png" },
++        { "submenu/playlists.png", "sub_back/btn_playlist.png" },
++        { "submenu/cover_flow.png", "touch_list/list_default_album.png" },
++        { "submenu/music_database.png", "touch_list/music_update.png" },
++        { "submenu/update_database.png", "touch_list/music_update.png" },
++        { "submenu/books.png", "launcher/book.png" },
++        { "submenu/bluetooth.png", "wireless/bt.png" },
++        { "submenu/usb.png", "usb/usb.png" },
++        { "submenu/themes.png", "settings/color_icon.png" },
++        { "submenu/layouts.png", "touch_set/box.png" },
++        { "submenu/plugins.png", "touch_set/add.png" },
++        { "submenu/emulators.png", "games/games.png" },
++        { "submenu/subsonic.png", "stream_media/radio.png" },
++        { "settings/sound.png", "touch_set/sound.png" },
++        { "settings/playback.png", "playing_plane/order.png" },
++        { "settings/display.png", "touch_set/blk.png" },
++        { "settings/power.png", "touch_set/blk_time.png" },
++        { "settings/library.png", "touch_list/music_update.png" },
++        { "settings/music.png", "category/all.png" },
++        { "settings/system.png", "sub_back/set.png" },
++        { "settings/updates.png", "touch_list/music_update.png" },
++        { "settings/about.png", "touch_set/info.png" },
++        { "wireless/list_bt.png", "wireless/bt.png" },
++        { "wireless/list_wifi.png", "wireless/wifi.png" },
++        { "wireless/list_airplay.png", "wireless/airplay.png" },
++        { "wireless/list_dlna.png", "wireless/dlna.png" },
++        { "wireless/list_remote.png", "wireless/hibylink.png" },
++        { "wireless/list_import.png", "wireless/via.png" },
++        { "stream_media/radio_row.png", "stream_media/radio.png" },
++        { "stream_media/radio_row_s.png", "stream_media/radio_s.png" },
++        { "stream_media/tidal_row.png", "stream_media/tidal.png" },
++        { "stream_media/tidal_row_s.png", "stream_media/tidal_s.png" },
++        { "stream_media/qobuz_row.png", "stream_media/qobuz.png" },
++        { "stream_media/qobuz_row_s.png", "stream_media/qobuz_s.png" },
++        { "stream_media/podcasts_row.png", "stream_media/radio.png" },
++        { "stream_media/podcasts_row_s.png", "stream_media/radio_s.png" },
++        { "stream_media/subsonic.png", "stream_media/radio.png" },
++        { "stream_media/subsonic_s.png", "stream_media/radio_s.png" },
++        { "stream_media/subsonic_row.png", "stream_media/radio.png" },
++        { "stream_media/subsonic_row_s.png", "stream_media/radio_s.png" },
++        { "pull_down/usb_dac.png", "usb/usb.png" },
++        { "pull_down/bt_dac.png", "pull_down/bt.png" },
++        { "pull_down/bt_dac_s.png", "pull_down/bt_s.png" },
++        { "power_action/power.png", "pull_down/sleep_switch.png" },
++        { "power_action/sleep_timer.png", "touch_set/time.png" },
++        { "power_action/screen_off.png", "touch_set/blk.png" },
++        { "power_action/reboot.png", "tune/reset.png" },
++        { "playlist_actions/trash.png", "sub_back/delete.png" },
++        { "navigation/back.png", "sub_back/btn_back.png" },
++        { "navigation/search.png", "sub_back/btn_search.png" },
++        { "navigation/more.png", "touch_list/more.png" },
++        { "breeze_rows/library_sorting.png", "category/all.png" },
++        { "breeze_rows/submenu_external_apps.png", "games/games.png" },
++    };
++    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
++        if (strcmp(rel, map[i].from) == 0) return map[i].to;
++    }
++    return NULL;
++}
++#endif
++
+ static bool asset_resolve_plain(const char * relative_path, char * out, size_t out_size) {
+     if (!relative_path || !out || out_size == 0) return false;
+ 
+@@ -154,6 +224,39 @@ static bool asset_resolve_plain(const char * relative_path, char * out, size_t o
          bool stock_missing = access(resolved, F_OK) != 0 && (errno == ENOENT || errno == ENOTDIR);
          if (stock_missing && asset_override_file(relative_path, override, sizeof(override)))
              memcpy(resolved, override, sizeof(resolved));
@@ -13,6 +90,15 @@ index dbc5992..ff4ad68 100644
 +            if (sn > 0 && (size_t) sn < sizeof(sd_path) && access(sd_path, F_OK) == 0) {
 +                memcpy(resolved, sd_path, sizeof(resolved));
 +            } else {
++                const char * alias = x3ii_theme2_alias(relative_path);
++                if (alias) {
++                    int an = snprintf(sd_path, sizeof(sd_path), "/mnt/sd_0/theme2/%s", alias);
++                    if (an > 0 && (size_t) an < sizeof(sd_path) && access(sd_path, F_OK) == 0) {
++                        memcpy(resolved, sd_path, sizeof(resolved));
++                    }
++                }
++            }
++            if (access(resolved, F_OK) != 0) {
 +                static int x3ii_miss_n = 0;
 +                static char x3ii_miss_seen[40][64];
 +                bool seen = false;
@@ -33,17 +119,3 @@ index dbc5992..ff4ad68 100644
  #endif
          found = true;
      }
-diff --git a/src/ui/home/gui_home.c b/src/ui/home/gui_home.c
-index 8b8d3a3..c8bec3e 100644
---- a/src/ui/home/gui_home.c
-+++ b/src/ui/home/gui_home.c
-@@ -79,6 +79,9 @@ static void home_tiles_drop_cards(lv_obj_t * parent) {
- }
- 
- static void apply_home_background_image(lv_obj_t * scr) {
-+#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
-+    home_tiles_drop_cards(scr);
-+#endif
-     if (!home_layout_config.configured || !home_layout_config.has_background_image) return;
-     home_tiles_drop_cards(scr);
-     home_background_apply(scr, home_layout_config.background_image);
