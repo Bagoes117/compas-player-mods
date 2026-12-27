@@ -1,0 +1,77 @@
+diff --git a/src/hardware/input/x3ii_keypad.c b/src/hardware/input/x3ii_keypad.c
+index 27a391a..9675623 100644
+--- a/src/hardware/input/x3ii_keypad.c
++++ b/src/hardware/input/x3ii_keypad.c
+@@ -352,8 +352,64 @@ static void x3ii_handle_power_key(int value) {
+     fflush(stdout);
+ }
+ 
++#define X3II_PP_LONG_MS 600u
++static bool g_pp_held = false;
++static bool g_pp_long_fired = false;
++static uint32_t g_pp_down_tick = 0;
++
++static bool x3ii_is_play_pause_code(unsigned short code) {
++    return code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE;
++}
++
++static void x3ii_check_pp_hold(void) {
++    if (!g_pp_held || g_pp_long_fired) return;
++    if (lv_tick_elaps(g_pp_down_tick) < X3II_PP_LONG_MS) return;
++    g_pp_long_fired = true;
++    if (g_editing_slider) x3ii_exit_slider_edit();
++    if (gui_shell_quick_drawer_visible()) close_quick_drawer();
++    if (!x3ii_is_now_playing()) {
++        lv_obj_t * np = gui_player_get_screen();
++        if (np) {
++            nav_push(np);
++            printf("x3ii_nav: long press play/pause -> now playing\n");
++            fflush(stdout);
++        }
++    }
++}
++
++static void x3ii_handle_pp_key(int value) {
++    if (value == 1) {
++        if (!backlight_screen_is_on()) {
++            x3ii_set_screen_power(true);
++            lv_display_trigger_activity(NULL);
++            return;
++        }
++        lv_display_trigger_activity(NULL);
++        g_pp_held = true;
++        g_pp_long_fired = false;
++        g_pp_down_tick = lv_tick_get();
++        return;
++    }
++    if (value == 2) {
++        x3ii_check_pp_hold();
++        return;
++    }
++    /* value == 0: release */
++    bool fired = g_pp_long_fired;
++    bool was_held = g_pp_held;
++    g_pp_held = false;
++    g_pp_long_fired = false;
++    if (!was_held || fired) return;
++    if (!backlight_screen_is_on()) return;
++    lv_display_trigger_activity(NULL);
++    if (g_editing_slider) { x3ii_exit_slider_edit(); return; }
++    if (x3ii_is_now_playing()) toggle_play_pause();
++    else x3ii_click_focused();
++}
++
+ static void x3ii_handle_key(int dev_idx, unsigned short code, int value) {
+     if (code == KEY_POWER) { x3ii_handle_power_key(value); return; }
++    if (x3ii_is_play_pause_code(code)) { x3ii_handle_pp_key(value); return; }
+     if (value == 0) return;
+     bool is_repeat = (value == 2);
+     if (is_repeat && code != KEY_UP && code != KEY_DOWN &&
+@@ -418,6 +474,7 @@ static void x3ii_keypad_read_cb(lv_indev_t * indev, lv_indev_data_t * data) {
+         }
+     }
+     x3ii_check_power_hold();
++    x3ii_check_pp_hold();
+     x3ii_sync_screen_focus();
+     data->key = 0;
+     data->state = LV_INDEV_STATE_RELEASED;
