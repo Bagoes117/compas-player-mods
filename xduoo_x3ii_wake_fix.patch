@@ -34,3 +34,27 @@
      return ok;
  }
  
+--- a/src/ui/application/gui_screen_power.c
++++ b/src/ui/application/gui_screen_power.c
+@@ -227,7 +227,11 @@
+  * which changes backlight state too late in the current timer callback for
+  * that ordinary edge detector to observe it. */
+ static void apply_screen_runtime_state(bool screen_on) {
+-    lv_indev_enable(NULL, screen_on);
++    bool keep_indev_on = screen_on;
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    keep_indev_on = true;
++#endif
++    lv_indev_enable(NULL, keep_indev_on);
+     audio_set_low_power_mode(!screen_on);
+ 
+     gui_shell_reset_drag_state();
+@@ -246,7 +250,7 @@
+     for (lv_indev_t * indev = lv_indev_get_next(NULL); indev; indev = lv_indev_get_next(indev)) {
+         lv_timer_t * read_timer = lv_indev_get_read_timer(indev);
+         if (!read_timer) continue;
+-        ui_input_set_runtime_timer(indev, screen_on);
++        ui_input_set_runtime_timer(indev, keep_indev_on);
+ #ifdef UI_PERF_TRACE
+         indev_timer_count++;
+ #endif
