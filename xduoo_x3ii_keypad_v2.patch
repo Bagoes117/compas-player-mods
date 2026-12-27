@@ -224,7 +224,22 @@
  static void init_touch(lv_display_t * disp) {
 --- a/src/hardware/indicators/backlight.c
 +++ b/src/hardware/indicators/backlight.c
-@@ -202,6 +202,10 @@
+@@ -196,12 +196,25 @@
+ static bool fb_blank_resync_requested;
+ 
+ static bool write_fb_blank(bool blank) {
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    /* On xDuoo X3II (Ingenic X1000 3.10.14), FB_BLANK_POWERDOWN (4) freezes
++     * the LCD DMA scanout so the panel shows a stale frame after unblank.
++     * Keep the framebuffer active and turn off only the PWM backlight LED. */
++    (void) blank;
++    fb_blanked = false;
++    fb_blank_known = true;
++    return true;
++#endif
+     if (fb_blank_known && blank == fb_blanked) return true;
+     FILE * f = fopen(SYSFS_FB_BLANK, "w");
+     if (!f) return false;
      bool ok = fprintf(f, blank ? "4" : "0") == 1;
      if (fclose(f) != 0) ok = false;
      if (ok) { fb_blanked = blank; fb_blank_known = true; }
@@ -233,6 +248,20 @@
 +    fflush(stdout);
 +#endif
      return ok;
+ }
+ 
+@@ -246,7 +259,13 @@
+             screen_visible = screen_visible || visible;
+         pthread_mutex_unlock(&screen_power_mutex);
+     } else {
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++        (void) backlight_write_percent(target, false);
++        printf("x3ii_bl: pwm=0 (sleep)\n");
++        fflush(stdout);
++#else
+         (void) write_fb_blank(true);
++#endif
+     }
  }
  
 --- a/src/ui/application/gui_screen_power.c
