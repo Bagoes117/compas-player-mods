@@ -38,7 +38,8 @@ jobs:
             xduoo_x3ii_theme_sd_fallback.patch \
             xduoo_x3ii_perf_opt.patch \
             xduoo_x3ii_ak4490_opt.patch \
-            xduoo_x3ii_gain_fix.patch
+            xduoo_x3ii_gain_fix.patch \
+            xduoo_x3ii_pp_hold_np.patch
           do
             if [ -f "$p" ]; then
               echo "Applying $p..."
