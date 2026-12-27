@@ -35,7 +35,8 @@ jobs:
             xduoo_x3ii_no_fake_usb.patch \
             xduoo_x3ii_bat_smooth.patch \
             xduoo_x3ii_keypad_v2.patch \
-            xduoo_x3ii_theme_sd_fallback.patch
+            xduoo_x3ii_theme_sd_fallback.patch \
+            xduoo_x3ii_perf_opt.patch
           do
             if [ -f "$p" ]; then
               echo "Applying $p..."
