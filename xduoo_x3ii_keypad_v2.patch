@@ -312,7 +312,7 @@
 +#endif /* X3II_KEYPAD_H */
 --- /dev/null
 +++ b/src/hardware/input/x3ii_keypad.c
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,447 @@
 +#include "x3ii_keypad.h"
 +
 +#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
@@ -326,18 +326,20 @@
 +#include "../../ui/shell/gui_navigation.h"
 +#include "../../ui/shell/gui_shell.h"
 +
++#include <errno.h>
 +#include <fcntl.h>
 +#include <linux/input.h>
 +#include <stdbool.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <sys/ioctl.h>
++#include <sys/reboot.h>
 +#include <unistd.h>
 +
 +#define X3II_MAX_INPUT_FDS 4
 +#define X3II_MAX_FOCUSABLES 128
 +#define X3II_POWER_DEBOUNCE_MS 250u
-+#define X3II_POWER_HOLD_MS 1500u
++#define X3II_POWER_HOLD_MS 1200u
 +
 +static lv_indev_t * g_indev = NULL;
 +static lv_group_t * g_group = NULL;
@@ -408,6 +410,7 @@
 +    if (sc && idx == 0) {
 +        lv_obj_scroll_to_y(sc, 0, LV_ANIM_OFF);
 +        lv_obj_update_layout(sc);
++        lv_obj_invalidate(sc);
 +    }
 +    lv_obj_scroll_to_view_recursive(obj, LV_ANIM_OFF);
 +    if (sc && idx == count - 1) {
@@ -417,6 +420,7 @@
 +            lv_obj_update_layout(sc);
 +        }
 +    }
++    if (sc) lv_obj_invalidate(sc);
 +}
 +
 +static void x3ii_apply_focus_ring(lv_obj_t * obj, int idx, int count) {
@@ -451,6 +455,9 @@
 +    if (top_layer) {
 +        if (coords.y2 <= 36) return false;
 +        if (coords.y1 >= BOARD_SCREEN_HEIGHT - 24 && h <= 24) return false;
++    } else if (coords.y1 < 64 && coords.x1 < 44 && w <= 36 && h <= 36) {
++        /* Skip top-left header back icon; X3II has a physical BACK button. */
++        return false;
 +    }
 +    return true;
 +}
@@ -620,11 +627,18 @@
 +    if (!g_power_held || g_power_long_fired) return;
 +    if (lv_tick_elaps(g_power_down_tick) < X3II_POWER_HOLD_MS) return;
 +    g_power_long_fired = true;
-+    printf("x3ii_power: long press -> shutdown\n");
++    printf("x3ii_power: long press -> direct shutdown\n");
 +    fflush(stdout);
++    audio_set_low_power_mode(true);
 +    x3ii_set_screen_power(false);
 +    sync();
-+    idle_shutdown_now();
++    int rc = reboot(RB_POWER_OFF);
++    printf("x3ii_power: RB_POWER_OFF rc=%d errno=%d\n", rc, errno);
++    fflush(stdout);
++    sync();
++    execl("/sbin/poweroff", "poweroff", "-f", (char *) NULL);
++    execl("/bin/poweroff", "poweroff", "-f", (char *) NULL);
++    _exit(0);
 +}
 +
 +static void x3ii_handle_power_key(int value) {
