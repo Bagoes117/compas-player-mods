@@ -1,0 +1,36 @@
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -923,6 +923,20 @@
+     lv_display_trigger_activity(NULL);
+     printf("x3ii_key: event%d code=%u\n", dev_idx, (unsigned)code);
+     fflush(stdout);
++    if (code == KEY_POWER) {
++        bool next_on = !backlight_screen_is_on();
++        backlight_set_screen_on(next_on);
++        if (next_on) { backlight_resync_after_external_session(); lv_obj_invalidate(lv_screen_active()); }
++        printf("x3ii_screen: power -> on=%d\n", next_on ? 1 : 0); fflush(stdout);
++        return;
++    }
++    if (!backlight_screen_is_on()) {
++        backlight_set_screen_on(true);
++        backlight_resync_after_external_session();
++        lv_obj_invalidate(lv_screen_active());
++        printf("x3ii_screen: wake key=%u\n", (unsigned)code); fflush(stdout);
++        return;
++    }
+     if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) { x3ii_adjust_volume(code == KEY_VOLUMEUP ? 2 : -2); return; }
+     if (code == KEY_BACK || code == KEY_ESC) {
+         if (gui_shell_quick_drawer_visible()) close_quick_drawer(); else nav_pop();
+--- a/src/hardware/indicators/backlight.c
++++ b/src/hardware/indicators/backlight.c
+@@ -202,6 +202,10 @@
+     bool ok = fprintf(f, blank ? "4" : "0") == 1;
+     if (fclose(f) != 0) ok = false;
+     if (ok) { fb_blanked = blank; fb_blank_known = true; }
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    printf("x3ii_bl: fb_blank=%d ok=%d\n", blank ? 1 : 0, ok ? 1 : 0);
++    fflush(stdout);
++#endif
+     return ok;
+ }
+ 
