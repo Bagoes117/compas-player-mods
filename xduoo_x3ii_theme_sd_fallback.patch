@@ -1,0 +1,19 @@
+diff --git a/src/ui/assets/assets.c b/src/ui/assets/assets.c
+index dbc5992..169ea2a 100644
+--- a/src/ui/assets/assets.c
++++ b/src/ui/assets/assets.c
+@@ -154,6 +154,14 @@ static bool asset_resolve_plain(const char * relative_path, char * out, size_t o
+         bool stock_missing = access(resolved, F_OK) != 0 && (errno == ENOENT || errno == ENOTDIR);
+         if (stock_missing && asset_override_file(relative_path, override, sizeof(override)))
+             memcpy(resolved, override, sizeof(resolved));
++#if defined(BOARD_XDUOO_X3II)
++        if (access(resolved, R_OK) != 0) {
++            char sd_path[sizeof(resolved)];
++            int sn = snprintf(sd_path, sizeof(sd_path), "/mnt/sd_0/theme2/%s", relative_path);
++            if (sn > 0 && (size_t) sn < sizeof(sd_path) && access(sd_path, R_OK) == 0)
++                memcpy(resolved, sd_path, sizeof(resolved));
++        }
++#endif
+ #endif
+         found = true;
+     }
