@@ -312,7 +312,7 @@
 +#endif /* X3II_KEYPAD_H */
 --- /dev/null
 +++ b/src/hardware/input/x3ii_keypad.c
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,338 @@
 +#include "x3ii_keypad.h"
 +
 +#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
@@ -358,7 +358,35 @@
 +    g_focused_obj = NULL;
 +}
 +
-+static void x3ii_apply_focus_ring(lv_obj_t * obj) {
++static lv_obj_t * x3ii_find_scroll_parent(lv_obj_t * obj) {
++    lv_obj_t * p = lv_obj_get_parent(obj);
++    while (p) {
++        if (lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE)) {
++            if (lv_obj_get_scroll_top(p) > 0 || lv_obj_get_scroll_bottom(p) > 0)
++                return p;
++        }
++        p = lv_obj_get_parent(p);
++    }
++    return NULL;
++}
++
++static void x3ii_scroll_to_target(lv_obj_t * obj, int idx, int count) {
++    lv_obj_t * sc = x3ii_find_scroll_parent(obj);
++    if (sc && idx == 0) {
++        lv_obj_scroll_to_y(sc, 0, LV_ANIM_OFF);
++        lv_obj_update_layout(sc);
++    }
++    lv_obj_scroll_to_view_recursive(obj, LV_ANIM_OFF);
++    if (sc && idx == count - 1) {
++        int32_t sb = lv_obj_get_scroll_bottom(sc);
++        if (sb > 0) {
++            lv_obj_scroll_to_y(sc, lv_obj_get_scroll_y(sc) + sb, LV_ANIM_OFF);
++            lv_obj_update_layout(sc);
++        }
++    }
++}
++
++static void x3ii_apply_focus_ring(lv_obj_t * obj, int idx, int count) {
 +    x3ii_clear_focus_ring();
 +    if (!obj || !lv_obj_is_valid(obj)) return;
 +    if (!g_focus_style_ready) {
@@ -371,10 +399,10 @@
 +    }
 +    lv_obj_add_style(obj, &g_focus_style, LV_PART_MAIN);
 +    g_focused_obj = obj;
-+    lv_obj_scroll_to_view(obj, LV_ANIM_OFF);
++    x3ii_scroll_to_target(obj, idx, count);
 +}
 +
-+static bool x3ii_is_candidate_focusable(lv_obj_t * obj) {
++static bool x3ii_is_candidate_focusable(lv_obj_t * obj, bool top_layer) {
 +    if (!obj || !lv_obj_is_valid(obj)) return false;
 +    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return false;
 +    if (!lv_obj_has_flag(obj, LV_OBJ_FLAG_CLICKABLE)) return false;
@@ -383,23 +411,27 @@
 +    int32_t w = lv_area_get_width(&coords);
 +    int32_t h = lv_area_get_height(&coords);
 +    if (w <= 4 || h <= 4) return false;
-+    /* Ignore full-page containers, top status bar, and bottom home indicator. */
++    /* Ignore full-page containers. */
 +    if (w >= BOARD_SCREEN_WIDTH - 4 && h >= BOARD_SCREEN_HEIGHT - 80) return false;
-+    if (coords.y2 <= 36) return false;
-+    if (coords.y1 >= BOARD_SCREEN_HEIGHT - 24 && h <= 24) return false;
++    /* Ignore status bar / home indicator on top layer or fixed chrome only.
++     * Never drop rows that scrolled off-screen inside a scrollable list! */
++    if (top_layer || !x3ii_find_scroll_parent(obj)) {
++        if (coords.y2 <= 36) return false;
++        if (coords.y1 >= BOARD_SCREEN_HEIGHT - 24 && h <= 24) return false;
++    }
 +    return true;
 +}
 +
-+static void x3ii_collect_focusables(lv_obj_t * root) {
++static void x3ii_collect_focusables(lv_obj_t * root, bool top_layer) {
 +    if (!root || !lv_obj_is_valid(root)) return;
 +    if (lv_obj_has_flag(root, LV_OBJ_FLAG_HIDDEN)) return;
 +    uint32_t child_cnt = lv_obj_get_child_count(root);
 +    int before = g_focus_count;
 +    for (uint32_t i = 0; i < child_cnt && g_focus_count < X3II_MAX_FOCUSABLES; i++) {
-+        x3ii_collect_focusables(lv_obj_get_child(root, i));
++        x3ii_collect_focusables(lv_obj_get_child(root, i), top_layer);
 +    }
 +    /* Prefer clickable leaf widgets over wrapper containers. */
-+    if (g_focus_count == before && g_focus_count < X3II_MAX_FOCUSABLES && x3ii_is_candidate_focusable(root)) {
++    if (g_focus_count == before && g_focus_count < X3II_MAX_FOCUSABLES && x3ii_is_candidate_focusable(root, top_layer)) {
 +        g_focusables[g_focus_count++] = root;
 +    }
 +}
@@ -425,7 +457,9 @@
 +    lv_area_t ca, cb;
 +    lv_obj_get_coords(oa, &ca);
 +    lv_obj_get_coords(ob, &cb);
-+    if (ca.y1 / 12 != cb.y1 / 12) return (ca.y1 < cb.y1) ? -1 : 1;
++    int32_t dy = ca.y1 - cb.y1;
++    if (dy < -12) return -1;
++    if (dy > 12) return 1;
 +    if (ca.x1 != cb.x1) return (ca.x1 < cb.x1) ? -1 : 1;
 +    return 0;
 +}
@@ -435,10 +469,10 @@
 +    g_focus_count = 0;
 +    /* Prioritize modal popups on lv_layer_top() when visible. */
 +    lv_obj_t * top = lv_layer_top();
-+    if (top) x3ii_collect_focusables(top);
++    if (top) x3ii_collect_focusables(top, true);
 +    if (g_focus_count == 0) {
 +        lv_obj_t * scr = lv_screen_active();
-+        if (scr) x3ii_collect_focusables(scr);
++        if (scr) x3ii_collect_focusables(scr, false);
 +    }
 +    x3ii_drop_tiny_focusables();
 +    if (g_focus_count > 1) qsort(g_focusables, (size_t) g_focus_count, sizeof(lv_obj_t *), x3ii_cmp_pos);
@@ -462,7 +496,7 @@
 +    x3ii_clear_focus_ring();
 +    if (x3ii_is_now_playing()) return;
 +    x3ii_refresh_focusables();
-+    if (g_focus_count > 0) x3ii_apply_focus_ring(g_focusables[0]);
++    if (g_focus_count > 0) x3ii_apply_focus_ring(g_focusables[0], 0, g_focus_count);
 +}
 +
 +static void x3ii_step_focus(int delta) {
@@ -473,7 +507,7 @@
 +    if (next >= g_focus_count) next = 0;
 +    g_focus_idx = next;
 +    lv_obj_t * target = g_focusables[g_focus_idx];
-+    x3ii_apply_focus_ring(target);
++    x3ii_apply_focus_ring(target, g_focus_idx, g_focus_count);
 +    printf("x3ii_focus: %d/%d obj=%p (%dx%d)\n", g_focus_idx + 1, g_focus_count,
 +           (void *) target, (int) lv_obj_get_width(target), (int) lv_obj_get_height(target));
 +    fflush(stdout);
