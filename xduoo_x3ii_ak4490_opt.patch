@@ -1,0 +1,151 @@
+diff --git a/src/audio/output/audio_output.c b/src/audio/output/audio_output.c
+index 98b4489..87fa2c3 100644
+--- a/src/audio/output/audio_output.c
++++ b/src/audio/output/audio_output.c
+@@ -270,17 +270,59 @@ static int written_dac_filter;
+ static bool written_dac_nos;
+ static bool written_dac_dre;
+ 
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++static const char * x3ii_ak4490_filter_name(int filter) {
++    static const char * const names[5] = {
++        "Sharp roll-off",
++        "Slow roll-off",
++        "Short delay sharp",
++        "Short delay slow",
++        "Super slow (NOS)"
++    };
++    return (filter >= 0 && filter < 5) ? names[filter] : names[0];
++}
++
++static int x3ii_apply_ak4490_filter(struct mixer * mixer, int filter) {
++    if (!mixer) return -1;
++    int clamped = (filter >= 0 && filter <= 4) ? filter : 0;
++    struct mixer_ctl * filter_ctl = mixer_get_ctl_by_name(mixer, "AK4490 Digital Filter");
++    struct mixer_ctl * mute_ctl = mixer_get_ctl_by_name(mixer, "AK4490 Soft Mute");
++    if (!filter_ctl) return -1;
++    if (mute_ctl) (void) mixer_ctl_set_value(mute_ctl, 0, 1);
++    int rc = mixer_ctl_set_value(filter_ctl, 0, clamped);
++    if (mute_ctl) {
++        usleep(2000);
++        (void) mixer_ctl_set_value(mute_ctl, 0, 0);
++    }
++    fprintf(stderr, "x3ii_dac: filter=%d (%s) rc=%d\n", clamped, x3ii_ak4490_filter_name(clamped), rc);
++    return rc;
++}
++#endif
++
+ void audio_output_set_dac_preferences(int filter, bool nos, bool dre) {
++    int applied_filter = 0;
+     pthread_mutex_lock(&config_mutex);
+ #if defined(BOARD_XDUOO_X3II)
+     /* AK4490EN exposes 5 digital filters (0..4): Sharp/Slow/Short Delay/Short Delay Slow/Super Slow */
+     requested_dac_filter = filter >= 0 && filter <= 4 ? filter : 0;
++    applied_filter = requested_dac_filter;
+ #else
+     requested_dac_filter = filter >= 0 && filter <= 3 ? filter : 0;
++    (void) applied_filter;
+ #endif
+     requested_dac_nos = nos;
+     requested_dac_dre = dre;
+     pthread_mutex_unlock(&config_mutex);
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    /* Apply AK4490EN hardware digital filter immediately with soft-mute pop guard. */
++    struct mixer * mixer = get_alsa_mixer();
++    if (mixer && (!dac_preferences_written || applied_filter != written_dac_filter)) {
++        if (x3ii_apply_ak4490_filter(mixer, applied_filter) == 0) {
++            written_dac_filter = applied_filter;
++            dac_preferences_written = true;
++        }
++    }
++#endif
+ }
+ 
+ bool audio_output_dac_nos_supported(void) {
+@@ -345,11 +387,10 @@ static void apply_dac_preferences(bool dop) {
+     struct mixer * mixer = get_alsa_mixer();
+     /* Ordering preserves the stored filter when leaving NOS. Do not trust
+      * the driver's dummy getters. Its saved table survives power cycles. */
+-#if defined(BOARD_XDUOO_X3II)
+-    struct mixer_ctl * filter_ctl = mixer_get_ctl_by_name(mixer, "AK4490 Digital Filter");
+-    int filter_result = filter_ctl ? mixer_ctl_set_value(filter_ctl, 0, filter) : -1;
+-    struct mixer_ctl * mute_ctl = mixer_get_ctl_by_name(mixer, "AK4490 Soft Mute");
+-    if (mute_ctl) (void) mixer_ctl_set_value(mute_ctl, 0, 0);
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    int filter_result = x3ii_apply_ak4490_filter(mixer, filter);
++#elif defined(BOARD_XDUOO_X3II)
++    int filter_result = 0;
+ #else
+     int filter_result = mixer_ctl_set_value(mixer_get_ctl_by_name(mixer, "Digital Filter"), 0, filter);
+ #endif
+diff --git a/src/ui/settings/gui_settings_music.c b/src/ui/settings/gui_settings_music.c
+index 6b94697..939fdf7 100644
+--- a/src/ui/settings/gui_settings_music.c
++++ b/src/ui/settings/gui_settings_music.c
+@@ -262,7 +262,11 @@ static bool native_dac_nos_supported(void) {
+ 
+ /* A DAC without NOS offers only the apodizing and linear-phase filters. */
+ static int dac_filter_count(void) {
++#if defined(BOARD_XDUOO_X3II)
++    return 5;
++#else
+     return native_dac_nos_supported() ? 4 : 2;
++#endif
+ }
+ 
+ static void dac_filter_selected(unsigned filter) {
+@@ -300,12 +304,29 @@ static const char * const dac_filter_labels_no_nos[2] = {
+     N_("Apodizing fast roll-off"),
+     N_("Linear phase fast roll-off")
+ };
++#if defined(BOARD_XDUOO_X3II)
++static const char * const dac_filter_labels_ak4490[5] = {
++    N_("Sharp roll-off"),
++    N_("Slow roll-off"),
++    N_("Short delay sharp"),
++    N_("Short delay slow"),
++    N_("Super slow (NOS)")
++};
++#endif
++
++static const char * const * active_dac_filter_labels(void) {
++#if defined(BOARD_XDUOO_X3II)
++    return dac_filter_labels_ak4490;
++#else
++    return native_dac_nos_supported() ? dac_filter_labels : dac_filter_labels_no_nos;
++#endif
++}
+ 
+ static const char * dac_filter_summary(void) {
+     if (native_dac_nos_supported() && current_settings.dac_nos) return TR("Bypassed by NOS");
+     int index = current_settings.dac_filter;
+     if (index < 0 || index >= dac_filter_count()) index = 0;
+-    const char * const * labels = native_dac_nos_supported() ? dac_filter_labels : dac_filter_labels_no_nos;
++    const char * const * labels = active_dac_filter_labels();
+     return TR(labels[index]);
+ }
+ 
+@@ -320,7 +341,7 @@ static void populate_dac_settings_screen(void) {
+         gui_pill_toggle_row_set_checked(dac_dre_row, current_settings.dac_dre);
+         return;
+     }
+-    const char * const * labels = native_dac_nos_supported() ? dac_filter_labels : dac_filter_labels_no_nos;
++    const char * const * labels = active_dac_filter_labels();
+     char options[512] = "";
+     for (int i = 0; i < dac_filter_count(); ++i) {
+         size_t used = strlen(options);
+@@ -341,9 +362,14 @@ static void populate_dac_settings_screen(void) {
+             current_settings.dac_dre, dac_dre_event_cb);
+         wrap_row_label(dac_dre_row);
+     }
++#if defined(BOARD_XDUOO_X3II)
++    add_wrapped_section_header(dac_settings_list,
++        TR("AK4490EN hardware digital filters. Super slow (NOS) bypasses oversampling interpolation. Changes apply immediately with soft mute."));
++#else
+     add_wrapped_section_header(dac_settings_list, native_dac_nos_supported()
+         ? TR("Filters and NOS affect local PCM playback. NOS bypasses interpolation and ignores the selected filter. Changes apply when playback restarts.")
+         : TR("The filter affects local PCM playback. Changes apply when playback restarts."));
++#endif
+     if (native_dac_dre_supported()) {
+         add_wrapped_section_header(dac_settings_list,
+             TR("DRE (Dynamic Range Enhancement) affects local PCM and DSD playback."));

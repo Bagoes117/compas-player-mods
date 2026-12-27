@@ -1,0 +1,67 @@
+diff --git a/src/audio/engine/audio_volume.c b/src/audio/engine/audio_volume.c
+index 4168267..a213dd4 100644
+--- a/src/audio/engine/audio_volume.c
++++ b/src/audio/engine/audio_volume.c
+@@ -85,12 +85,23 @@ static int volume_db_to_hw_raw(double db) {
+  * HiBy's 0x30. Bit 0 stays as HiBy's register set has it. Class-H control is
+  * left at HiBy's value: on the R1 the mainline 0x1C added a hiss at track
+  * starts, and 0x1E was no better. */
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++static bool x3ii_high_gain = false;
++/* Extra AK4490EN hardware gain step offset (0.5 dB/step -> 24 steps = +12 dB). */
++#define X3II_HIGH_GAIN_STEP_BOOST 24
++#endif
++
+ void audio_set_headphone_level(bool low) {
+ #if defined(BOARD_R1) && !defined(HOST_BUILD)
+     FILE * f = fopen("/sys/bus/i2c/devices/3-0030/write_reg_val", "w");
+     if (!f) return;
+     fputs(low ? "080000 11" : "080000 31", f);
+     fclose(f);
++#elif defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    x3ii_high_gain = !low;
++    fprintf(stderr, "x3ii_gain: mode=%s boost=%s\n",
++            x3ii_high_gain ? "HIGH" : "LOW",
++            x3ii_high_gain ? "+12dB" : "0dB");
+ #else
+     (void) low;
+ #endif
+@@ -120,13 +131,22 @@ static uint8_t staged_hw_curve[HW_VOLUME_CURVE_LEN];
+ static int compute_hw_raw(float vol) {
+     /* 0% always mutes, whatever a plugin curve says: DoP skips the digital gain. */
+     if (vol <= 0.0f) return HW_VOLUME_MAX_RAW;
++    int raw;
+     if (custom_hw_curve_active) {
+         int idx = (int) lround((double) vol * 100.0);
+         if (idx < 1) idx = 1; /* index 0 is only for exact 0, which mutes above */
+         if (idx > 100) idx = 100;
+-        return custom_hw_curve[idx];
++        raw = custom_hw_curve[idx];
++    } else {
++        raw = volume_db_to_hw_raw(calibrated_taper_db((double) vol));
++    }
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    if (x3ii_high_gain) {
++        raw -= X3II_HIGH_GAIN_STEP_BOOST;
++        if (raw < 0) raw = 0;
+     }
+-    return volume_db_to_hw_raw(calibrated_taper_db((double) vol));
++#endif
++    return raw;
+ }
+ 
+ static void request_hw_volume(float vol) {
+diff --git a/src/core/persistence/native_audio_settings.c b/src/core/persistence/native_audio_settings.c
+index 26a25cd..c238dff 100644
+--- a/src/core/persistence/native_audio_settings.c
++++ b/src/core/persistence/native_audio_settings.c
+@@ -163,8 +163,8 @@ bool native_audio_boost_active(void) { return access(BOOST_BACKUP, F_OK) == 0; }
+ int native_audio_gain_mode(void) { return current_settings.native_gain_mode; }
+ void native_audio_apply_gain_mode(int high) {
+     current_settings.native_gain_mode = !!high;
+-    audio_set_custom_hw_volume_curve(gain_curves[!!high]);
+     audio_set_headphone_level(!high);
++    audio_set_custom_hw_volume_curve(gain_curves[!!high]);
+ }
+ 
+ /* While Car mode is on a gain change is the Car gain. */
