@@ -10,7 +10,7 @@
      src/hardware/power/charge_limiter.c \
 --- a/src/app/main.c
 +++ b/src/app/main.c
-@@ -780,229 +780,12 @@
+@@ -780,209 +780,12 @@
  }
  #else
  #if defined(BOARD_XDUOO_X3II)
@@ -153,30 +153,10 @@
 -    fflush(stdout);
 -}
 -
--static void x3ii_set_screen_power(bool on) {
--    backlight_set_screen_on(on);
--    if (!on) return;
--    backlight_resync_after_external_session();
--    lv_display_t * d = lv_display_get_default();
--    if (d) { lv_display_enable_invalidation(d, true); lv_timer_t * rt = lv_display_get_refr_timer(d); if (rt) { lv_timer_resume(rt); lv_timer_ready(rt); } }
--    lv_obj_invalidate(lv_screen_active());
--}
--
 -static void x3ii_handle_key_press(int dev_idx, unsigned short code) {
 -    lv_display_trigger_activity(NULL);
 -    printf("x3ii_key: event%d code=%u\n", dev_idx, (unsigned)code);
 -    fflush(stdout);
--    if (code == KEY_POWER) {
--        bool next_on = !backlight_screen_is_on();
--        x3ii_set_screen_power(next_on);
--        printf("x3ii_screen: power -> on=%d\n", next_on ? 1 : 0); fflush(stdout);
--        return;
--    }
--    if (!backlight_screen_is_on()) {
--        x3ii_set_screen_power(true);
--        printf("x3ii_screen: wake key=%u\n", (unsigned)code); fflush(stdout);
--        return;
--    }
 -    if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) { x3ii_adjust_volume(code == KEY_VOLUMEUP ? 2 : -2); return; }
 -    if (code == KEY_BACK || code == KEY_ESC) {
 -        if (gui_shell_quick_drawer_visible()) close_quick_drawer(); else nav_pop();
@@ -242,6 +222,52 @@
  }
  #else
  static void init_touch(lv_display_t * disp) {
+--- a/src/hardware/indicators/backlight.c
++++ b/src/hardware/indicators/backlight.c
+@@ -202,6 +202,10 @@
+     bool ok = fprintf(f, blank ? "4" : "0") == 1;
+     if (fclose(f) != 0) ok = false;
+     if (ok) { fb_blanked = blank; fb_blank_known = true; }
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    printf("x3ii_bl: fb_blank=%d ok=%d\n", blank ? 1 : 0, ok ? 1 : 0);
++    fflush(stdout);
++#endif
+     return ok;
+ }
+ 
+--- a/src/ui/application/gui_screen_power.c
++++ b/src/ui/application/gui_screen_power.c
+@@ -227,7 +227,11 @@
+  * which changes backlight state too late in the current timer callback for
+  * that ordinary edge detector to observe it. */
+ static void apply_screen_runtime_state(bool screen_on) {
+-    lv_indev_enable(NULL, screen_on);
++    bool keep_indev_on = screen_on;
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++    keep_indev_on = true;
++#endif
++    lv_indev_enable(NULL, keep_indev_on);
+     audio_set_low_power_mode(!screen_on);
+ 
+     gui_shell_reset_drag_state();
+@@ -236,7 +240,7 @@
+ 
+     lv_timer_t * refr_timer = lv_display_get_refr_timer(lv_display_get_default());
+     if (refr_timer) {
+-        if (screen_on) lv_timer_resume(refr_timer);
++        if (keep_indev_on) lv_timer_resume(refr_timer);
+         else lv_timer_pause(refr_timer);
+     }
+ 
+@@ -246,7 +250,7 @@
+     for (lv_indev_t * indev = lv_indev_get_next(NULL); indev; indev = lv_indev_get_next(indev)) {
+         lv_timer_t * read_timer = lv_indev_get_read_timer(indev);
+         if (!read_timer) continue;
+-        ui_input_set_runtime_timer(indev, screen_on);
++        ui_input_set_runtime_timer(indev, keep_indev_on);
+ #ifdef UI_PERF_TRACE
+         indev_timer_count++;
+ #endif
 --- /dev/null
 +++ b/src/hardware/input/x3ii_keypad.h
 @@ -0,0 +1,10 @@
