@@ -1,0 +1,564 @@
+--- a/src/sources.mk
++++ b/src/sources.mk
+@@ -104,6 +104,7 @@
+     src/hardware/input/button_mapping.c \
+     src/hardware/input/hw_buttons.c \
+     src/hardware/input/input_device_utils.c \
++    src/hardware/input/x3ii_keypad.c \
+     src/hardware/power/battery.c \
+     src/hardware/power/charge_boot.c \
+     src/hardware/power/charge_limiter.c \
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -780,229 +780,12 @@
+ }
+ #else
+ #if defined(BOARD_XDUOO_X3II)
+-#include <linux/input.h>
+-#include "../ui/shell/gui_shell.h"
+-#include "../ui/player/screen/gui_player.h"
+-
+-#define X3II_MAX_INPUT_FDS 4
+-#define X3II_MAX_FOCUSABLES 128
+-
+-static lv_indev_t * x3ii_keypad_indev = NULL;
+-static lv_group_t * x3ii_keypad_group = NULL;
+-static int x3ii_keypad_fds[X3II_MAX_INPUT_FDS] = {-1, -1, -1, -1};
+-static lv_obj_t * x3ii_focusables[X3II_MAX_FOCUSABLES];
+-static int x3ii_focus_count = 0, x3ii_focus_idx = -1;
+-static lv_obj_t * x3ii_focused_obj = NULL, * x3ii_last_screen = NULL;
+-static bool x3ii_transport_mode = false;
+-static lv_style_t x3ii_focus_style;
+-static bool x3ii_focus_style_ready = false;
+-
+-static void x3ii_clear_focus_ring(void) {
+-    if (!x3ii_focused_obj) return;
+-    if (lv_obj_is_valid(x3ii_focused_obj) && x3ii_focus_style_ready)
+-        lv_obj_remove_style(x3ii_focused_obj, &x3ii_focus_style, LV_PART_MAIN);
+-    x3ii_focused_obj = NULL;
+-}
+-
+-static void x3ii_apply_focus_ring(lv_obj_t * obj) {
+-    x3ii_clear_focus_ring();
+-    if (!obj || !lv_obj_is_valid(obj)) return;
+-    if (!x3ii_focus_style_ready) {
+-        lv_style_init(&x3ii_focus_style);
+-        lv_style_set_outline_width(&x3ii_focus_style, 2);
+-        lv_style_set_outline_color(&x3ii_focus_style, lv_color_white());
+-        lv_style_set_outline_pad(&x3ii_focus_style, -1);
+-        lv_style_set_outline_opa(&x3ii_focus_style, LV_OPA_COVER);
+-        x3ii_focus_style_ready = true;
+-    }
+-    lv_obj_add_style(obj, &x3ii_focus_style, LV_PART_MAIN);
+-    lv_obj_scroll_to_view(obj, LV_ANIM_OFF);
+-    x3ii_focused_obj = obj;
+-}
+-
+-static bool x3ii_is_focusable_widget(lv_obj_t * obj) {
+-    if (!obj || !lv_obj_is_valid(obj) || !lv_obj_is_visible(obj)) return false;
+-    if (!lv_obj_has_flag(obj, LV_OBJ_FLAG_CLICKABLE)) return false;
+-    int32_t w = lv_obj_get_width(obj), h = lv_obj_get_height(obj);
+-    if (w < 16 || h < 14) return false;
+-    return !(w >= BOARD_SCREEN_WIDTH - 4 && h >= BOARD_SCREEN_HEIGHT - 80);
+-}
+-
+-static void x3ii_collect_focusables(lv_obj_t * root, bool top_layer) {
+-    if (!root || !lv_obj_is_valid(root) || x3ii_focus_count >= X3II_MAX_FOCUSABLES) return;
+-    if (!lv_obj_is_visible(root)) return;
+-    int before = x3ii_focus_count;
+-    uint32_t cnt = lv_obj_get_child_count(root);
+-    for (uint32_t i = 0; i < cnt && x3ii_focus_count < X3II_MAX_FOCUSABLES; i++)
+-        x3ii_collect_focusables(lv_obj_get_child(root, (int32_t)i), top_layer);
+-    if (x3ii_focus_count > before || root == lv_screen_active() || root == lv_layer_top()) return;
+-    if (!x3ii_is_focusable_widget(root)) return;
+-    if (top_layer) {
+-        lv_area_t c;
+-        lv_obj_get_coords(root, &c);
+-        if (c.y2 <= 36 || (c.y1 >= BOARD_SCREEN_HEIGHT - 24 && lv_obj_get_height(root) <= 24)) return;
+-    }
+-    x3ii_focusables[x3ii_focus_count++] = root;
+-}
+-
+-static void x3ii_drop_tiny_focusables(void) {
+-    bool has_normal = false;
+-    for (int i = 0; i < x3ii_focus_count; i++) {
+-        if (lv_obj_get_width(x3ii_focusables[i]) > 40 || lv_obj_get_height(x3ii_focusables[i]) > 40) {
+-            has_normal = true;
+-            break;
+-        }
+-    }
+-    if (!has_normal) return;
+-    int kept = 0;
+-    for (int i = 0; i < x3ii_focus_count; i++) {
+-        lv_obj_t * obj = x3ii_focusables[i];
+-        if (lv_obj_get_width(obj) <= 36 && lv_obj_get_height(obj) <= 36) continue;
+-        x3ii_focusables[kept++] = obj;
+-    }
+-    if (kept > 0) x3ii_focus_count = kept;
+-}
+-
+-static void x3ii_refresh_focusables(void) {
+-    lv_obj_t * act = lv_screen_active();
+-    if (act != x3ii_last_screen) { x3ii_clear_focus_ring(); x3ii_last_screen = act; x3ii_focus_idx = -1; }
+-    x3ii_focus_count = 0;
+-    if (lv_layer_top()) x3ii_collect_focusables(lv_layer_top(), true);
+-    if (x3ii_focus_count == 0) x3ii_collect_focusables(act, false);
+-    if (x3ii_focus_count == 0) { x3ii_focus_idx = -1; return; }
+-    x3ii_drop_tiny_focusables();
+-    for (int i = 0; i < x3ii_focus_count; i++) {
+-        if (x3ii_focusables[i] == x3ii_focused_obj) { x3ii_focus_idx = i; return; }
+-    }
+-    x3ii_focus_idx = -1;
+-}
+-
+-static void x3ii_sync_screen_focus(void) {
+-    lv_obj_t * act = lv_screen_active();
+-    if (!act || act == x3ii_last_screen) return;
+-    x3ii_refresh_focusables();
+-    if (x3ii_focus_count > 0) { x3ii_focus_idx = 0; x3ii_apply_focus_ring(x3ii_focusables[0]); }
+-}
+-
+-static void x3ii_step_focus(int delta) {
+-    x3ii_refresh_focusables();
+-    if (x3ii_focus_count <= 0) return;
+-    int next = x3ii_focus_idx + delta;
+-    if (next < 0) next = x3ii_focus_count - 1;
+-    if (next >= x3ii_focus_count) next = 0;
+-    x3ii_focus_idx = next;
+-    lv_obj_t * target = x3ii_focusables[x3ii_focus_idx];
+-    x3ii_apply_focus_ring(target);
+-    printf("x3ii_focus: %d/%d obj=%p (%dx%d)\n", x3ii_focus_idx + 1, x3ii_focus_count,
+-           (void *)target, (int)lv_obj_get_width(target), (int)lv_obj_get_height(target));
+-    fflush(stdout);
+-}
+-
+-static void x3ii_click_focused(void) {
+-    x3ii_refresh_focusables();
+-    if (x3ii_focus_idx < 0 || x3ii_focus_idx >= x3ii_focus_count) return;
+-    lv_obj_t * target = x3ii_focusables[x3ii_focus_idx];
+-    if (!target || !lv_obj_is_valid(target) || !lv_obj_is_visible(target)) return;
+-    printf("x3ii_click: %d/%d obj=%p\n", x3ii_focus_idx + 1, x3ii_focus_count, (void *)target);
+-    fflush(stdout);
+-    lv_obj_send_event(target, LV_EVENT_CLICKED, NULL);
+-}
+-
+-static void x3ii_adjust_volume(int delta) {
+-    int cur = audio_clamp_volume_percent((int)(audio_get_volume() * 100.0f + 0.5f));
+-    int next = audio_clamp_volume_percent(cur + delta);
+-    gui_player_set_volume_percent(next);
+-    audio_set_volume((float)next / 100.0f);
+-    gui_player_remember_volume_percent(next);
+-    refresh_volume_topbar(next);
+-    printf("x3ii_vol: %d -> %d\n", cur, next);
+-    fflush(stdout);
+-}
+-
+-static void x3ii_set_screen_power(bool on) {
+-    backlight_set_screen_on(on);
+-    if (!on) return;
+-    backlight_resync_after_external_session();
+-    lv_display_t * d = lv_display_get_default();
+-    if (d) { lv_display_enable_invalidation(d, true); lv_timer_t * rt = lv_display_get_refr_timer(d); if (rt) { lv_timer_resume(rt); lv_timer_ready(rt); } }
+-    lv_obj_invalidate(lv_screen_active());
+-}
+-
+-static void x3ii_handle_key_press(int dev_idx, unsigned short code) {
+-    lv_display_trigger_activity(NULL);
+-    printf("x3ii_key: event%d code=%u\n", dev_idx, (unsigned)code);
+-    fflush(stdout);
+-    if (code == KEY_POWER) {
+-        bool next_on = !backlight_screen_is_on();
+-        x3ii_set_screen_power(next_on);
+-        printf("x3ii_screen: power -> on=%d\n", next_on ? 1 : 0); fflush(stdout);
+-        return;
+-    }
+-    if (!backlight_screen_is_on()) {
+-        x3ii_set_screen_power(true);
+-        printf("x3ii_screen: wake key=%u\n", (unsigned)code); fflush(stdout);
+-        return;
+-    }
+-    if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) { x3ii_adjust_volume(code == KEY_VOLUMEUP ? 2 : -2); return; }
+-    if (code == KEY_BACK || code == KEY_ESC) {
+-        if (gui_shell_quick_drawer_visible()) close_quick_drawer(); else nav_pop();
+-        return;
+-    }
+-    if (code == KEY_MENU) { if (gui_shell_quick_drawer_visible()) close_quick_drawer(); nav_reset_to_home(); return; }
+-    if (x3ii_transport_mode || (gui_player_get_screen() && lv_screen_active() == gui_player_get_screen())) {
+-        if (code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE) toggle_play_pause();
+-        else if (code == KEY_UP || code == KEY_LEFT || code == KEY_PREVIOUSSONG) gui_player_step_manual(-1);
+-        else if (code == KEY_DOWN || code == KEY_RIGHT || code == KEY_NEXTSONG) gui_player_step_manual(1);
+-        return;
+-    }
+-    if (code == KEY_UP || code == KEY_LEFT || code == KEY_PREVIOUSSONG) x3ii_step_focus(-1);
+-    else if (code == KEY_DOWN || code == KEY_RIGHT || code == KEY_NEXTSONG) x3ii_step_focus(1);
+-    else if (code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE) x3ii_click_focused();
+-}
+-
+-static void x3ii_keypad_read_cb(lv_indev_t * indev, lv_indev_data_t * data) {
+-    (void) indev;
+-    struct input_event ev;
+-    for (int i = 0; i < X3II_MAX_INPUT_FDS; i++) {
+-        int fd = x3ii_keypad_fds[i];
+-        if (fd < 0) continue;
+-        while (read(fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
+-            if (ev.type == EV_KEY && ev.value == 1) x3ii_handle_key_press(i, ev.code);
+-        }
+-    }
+-    x3ii_sync_screen_focus();
+-    data->key = 0;
+-    data->state = LV_INDEV_STATE_RELEASED;
+-}
++#include "../hardware/input/x3ii_keypad.h"
+ 
+ static void init_touch(lv_display_t * disp) {
+-    /* xDuoo X3II has no touchscreen; monitor all /dev/input/event0..3 nodes. */
+     boot_checkpoint("x3ii keypad setup begin");
+-    int opened = 0;
+-    for (int i = 0; i < X3II_MAX_INPUT_FDS; i++) {
+-        char path[32];
+-        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+-        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+-        x3ii_keypad_fds[i] = fd;
+-        if (fd < 0) continue;
+-        char name[96] = "unknown";
+-        ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
+-        printf("x3ii_input: %s fd=%d name=\"%s\"\n", path, fd, name);
+-        opened++;
+-    }
+-    fflush(stdout);
+-
+-    x3ii_keypad_group = lv_group_create();
+-    lv_group_set_default(x3ii_keypad_group);
+-
+-    x3ii_keypad_indev = lv_indev_create();
+-    lv_indev_set_type(x3ii_keypad_indev, LV_INDEV_TYPE_KEYPAD);
+-    lv_indev_set_read_cb(x3ii_keypad_indev, x3ii_keypad_read_cb);
+-    lv_indev_set_group(x3ii_keypad_indev, x3ii_keypad_group);
+-    lv_indev_set_display(x3ii_keypad_indev, disp);
++    x3ii_keypad_init(disp);
+     boot_checkpoint("x3ii keypad setup done");
+-    printf("xDuoo X3II LV_INDEV_TYPE_KEYPAD registered (%d input devices).\n", opened);
+-    fflush(stdout);
+ }
+ #else
+ static void init_touch(lv_display_t * disp) {
+--- /dev/null
++++ b/src/hardware/input/x3ii_keypad.h
+@@ -0,0 +1,10 @@
++#ifndef X3II_KEYPAD_H
++#define X3II_KEYPAD_H
++
++#include "lvgl/lvgl.h"
++
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++void x3ii_keypad_init(lv_display_t * disp);
++#endif
++
++#endif /* X3II_KEYPAD_H */
+--- /dev/null
++++ b/src/hardware/input/x3ii_keypad.c
+@@ -0,0 +1,304 @@
++#include "x3ii_keypad.h"
++
++#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
++
++#include "../../audio/engine/audio.h"
++#include "../../core/device/board_config.h"
++#include "../../hardware/indicators/backlight.h"
++#include "../../ui/application/gui.h"
++#include "../../ui/player/screen/gui_player.h"
++#include "../../ui/shell/gui_navigation.h"
++#include "../../ui/shell/gui_shell.h"
++
++#include <fcntl.h>
++#include <linux/input.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#define X3II_MAX_INPUT_FDS 4
++#define X3II_MAX_FOCUSABLES 128
++#define X3II_POWER_DEBOUNCE_MS 250u
++
++static lv_indev_t * g_indev = NULL;
++static lv_group_t * g_group = NULL;
++static int g_fds[X3II_MAX_INPUT_FDS] = { -1, -1, -1, -1 };
++
++static lv_obj_t * g_focusables[X3II_MAX_FOCUSABLES];
++static int g_focus_count = 0;
++static int g_focus_idx = -1;
++static lv_obj_t * g_focused_obj = NULL;
++static lv_obj_t * g_last_screen = NULL;
++static lv_style_t g_focus_style;
++static bool g_focus_style_ready = false;
++static uint32_t g_last_power_tick = 0;
++static bool g_power_seen = false;
++
++static void x3ii_clear_focus_ring(void) {
++    if (!g_focused_obj) return;
++    if (lv_obj_is_valid(g_focused_obj) && g_focus_style_ready)
++        lv_obj_remove_style(g_focused_obj, &g_focus_style, LV_PART_MAIN);
++    g_focused_obj = NULL;
++}
++
++static void x3ii_apply_focus_ring(lv_obj_t * obj) {
++    x3ii_clear_focus_ring();
++    if (!obj || !lv_obj_is_valid(obj)) return;
++    if (!g_focus_style_ready) {
++        lv_style_init(&g_focus_style);
++        lv_style_set_outline_width(&g_focus_style, 2);
++        lv_style_set_outline_color(&g_focus_style, lv_color_white());
++        lv_style_set_outline_pad(&g_focus_style, -1);
++        lv_style_set_outline_opa(&g_focus_style, LV_OPA_COVER);
++        g_focus_style_ready = true;
++    }
++    lv_obj_add_style(obj, &g_focus_style, LV_PART_MAIN);
++    g_focused_obj = obj;
++    lv_obj_scroll_to_view(obj, LV_ANIM_OFF);
++}
++
++static bool x3ii_is_candidate_focusable(lv_obj_t * obj) {
++    if (!obj || !lv_obj_is_valid(obj)) return false;
++    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return false;
++    if (!lv_obj_has_flag(obj, LV_OBJ_FLAG_CLICKABLE)) return false;
++    lv_area_t coords;
++    lv_obj_get_coords(obj, &coords);
++    int32_t w = lv_area_get_width(&coords);
++    int32_t h = lv_area_get_height(&coords);
++    if (w <= 4 || h <= 4) return false;
++    /* Ignore full-page containers, top status bar, and bottom home indicator. */
++    if (w >= BOARD_SCREEN_WIDTH - 4 && h >= BOARD_SCREEN_HEIGHT - 80) return false;
++    if (coords.y2 <= 36) return false;
++    if (coords.y1 >= BOARD_SCREEN_HEIGHT - 24 && h <= 24) return false;
++    return true;
++}
++
++static void x3ii_collect_focusables(lv_obj_t * root) {
++    if (!root || !lv_obj_is_valid(root)) return;
++    if (lv_obj_has_flag(root, LV_OBJ_FLAG_HIDDEN)) return;
++    uint32_t child_cnt = lv_obj_get_child_count(root);
++    int before = g_focus_count;
++    for (uint32_t i = 0; i < child_cnt && g_focus_count < X3II_MAX_FOCUSABLES; i++) {
++        x3ii_collect_focusables(lv_obj_get_child(root, i));
++    }
++    /* Prefer clickable leaf widgets over wrapper containers. */
++    if (g_focus_count == before && g_focus_count < X3II_MAX_FOCUSABLES && x3ii_is_candidate_focusable(root)) {
++        g_focusables[g_focus_count++] = root;
++    }
++}
++
++static void x3ii_drop_tiny_focusables(void) {
++    int normal = 0;
++    for (int i = 0; i < g_focus_count; i++) {
++        if (lv_obj_get_width(g_focusables[i]) > 36 || lv_obj_get_height(g_focusables[i]) > 36)
++            normal++;
++    }
++    if (normal == 0) return;
++    int dst = 0;
++    for (int i = 0; i < g_focus_count; i++) {
++        lv_obj_t * o = g_focusables[i];
++        if (lv_obj_get_width(o) > 36 || lv_obj_get_height(o) > 36) g_focusables[dst++] = o;
++    }
++    g_focus_count = dst;
++}
++
++static int x3ii_cmp_pos(const void * a, const void * b) {
++    const lv_obj_t * oa = *(const lv_obj_t * const *) a;
++    const lv_obj_t * ob = *(const lv_obj_t * const *) b;
++    lv_area_t ca, cb;
++    lv_obj_get_coords(oa, &ca);
++    lv_obj_get_coords(ob, &cb);
++    if (ca.y1 / 12 != cb.y1 / 12) return (ca.y1 < cb.y1) ? -1 : 1;
++    if (ca.x1 != cb.x1) return (ca.x1 < cb.x1) ? -1 : 1;
++    return 0;
++}
++
++static void x3ii_refresh_focusables(void) {
++    lv_obj_t * prev = g_focused_obj;
++    g_focus_count = 0;
++    /* Prioritize modal popups on lv_layer_top() when visible. */
++    lv_obj_t * top = lv_layer_top();
++    if (top) x3ii_collect_focusables(top);
++    if (g_focus_count == 0) {
++        lv_obj_t * scr = lv_screen_active();
++        if (scr) x3ii_collect_focusables(scr);
++    }
++    x3ii_drop_tiny_focusables();
++    if (g_focus_count > 1) qsort(g_focusables, (size_t) g_focus_count, sizeof(lv_obj_t *), x3ii_cmp_pos);
++
++    g_focus_idx = -1;
++    for (int i = 0; i < g_focus_count; i++) {
++        if (g_focusables[i] == prev) { g_focus_idx = i; break; }
++    }
++    if (g_focus_count > 0 && g_focus_idx < 0) g_focus_idx = 0;
++}
++
++static bool x3ii_is_now_playing(void) {
++    lv_obj_t * ps = gui_player_get_screen();
++    return ps && lv_screen_active() == ps;
++}
++
++static void x3ii_sync_screen_focus(void) {
++    lv_obj_t * scr = lv_screen_active();
++    if (scr == g_last_screen) return;
++    g_last_screen = scr;
++    x3ii_clear_focus_ring();
++    if (x3ii_is_now_playing()) return;
++    x3ii_refresh_focusables();
++    if (g_focus_count > 0) x3ii_apply_focus_ring(g_focusables[0]);
++}
++
++static void x3ii_step_focus(int delta) {
++    x3ii_refresh_focusables();
++    if (g_focus_count <= 0) return;
++    int next = (g_focus_idx < 0 ? 0 : g_focus_idx) + delta;
++    if (next < 0) next = g_focus_count - 1;
++    if (next >= g_focus_count) next = 0;
++    g_focus_idx = next;
++    lv_obj_t * target = g_focusables[g_focus_idx];
++    x3ii_apply_focus_ring(target);
++    printf("x3ii_focus: %d/%d obj=%p (%dx%d)\n", g_focus_idx + 1, g_focus_count,
++           (void *) target, (int) lv_obj_get_width(target), (int) lv_obj_get_height(target));
++    fflush(stdout);
++}
++
++static void x3ii_click_focused(void) {
++    x3ii_refresh_focusables();
++    if (g_focus_idx < 0 || g_focus_idx >= g_focus_count) return;
++    lv_obj_t * target = g_focusables[g_focus_idx];
++    if (!target || !lv_obj_is_valid(target)) return;
++    printf("x3ii_click: %d/%d obj=%p\n", g_focus_idx + 1, g_focus_count, (void *) target);
++    fflush(stdout);
++    /* Send full press/short-click/release/click sequence so compact_list rows
++     * with context menus (All songs, Recently added, etc.) accept the click. */
++    lv_obj_send_event(target, LV_EVENT_PRESSED, NULL);
++    if (lv_obj_is_valid(target)) lv_obj_send_event(target, LV_EVENT_SHORT_CLICKED, NULL);
++    if (lv_obj_is_valid(target)) lv_obj_send_event(target, LV_EVENT_RELEASED, NULL);
++    if (lv_obj_is_valid(target)) lv_obj_send_event(target, LV_EVENT_CLICKED, NULL);
++}
++
++static void x3ii_adjust_volume(int delta) {
++    int cur = audio_clamp_volume_percent((int) (audio_get_volume() * 100.0f + 0.5f));
++    int next = audio_clamp_volume_percent(cur + delta);
++    gui_player_set_volume_percent(next);
++    audio_set_volume((float) next / 100.0f);
++    gui_player_remember_volume_percent(next);
++    refresh_volume_topbar(next);
++    printf("x3ii_vol: %d -> %d\n", cur, next);
++    fflush(stdout);
++}
++
++static void x3ii_set_screen_power(bool on) {
++    backlight_set_screen_on(on);
++    if (!on) return;
++    backlight_resync_after_external_session();
++    lv_display_t * d = lv_display_get_default();
++    if (d) {
++        lv_display_enable_invalidation(d, true);
++        lv_timer_t * rt = lv_display_get_refr_timer(d);
++        if (rt) { lv_timer_resume(rt); lv_timer_ready(rt); }
++    }
++    lv_obj_t * scr = lv_screen_active();
++    if (scr) lv_obj_invalidate(scr);
++}
++
++static void x3ii_handle_key(int dev_idx, unsigned short code, int value) {
++    /* Allow repeat only on directional/volume keys; ignore repeat on OK/POWER/BACK/MENU. */
++    bool is_repeat = (value == 2);
++    if (is_repeat && code != KEY_UP && code != KEY_DOWN && code != KEY_VOLUMEUP && code != KEY_VOLUMEDOWN)
++        return;
++
++    /* Volume works even when the screen is off (pocket control). */
++    if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
++        if (backlight_screen_is_on()) lv_display_trigger_activity(NULL);
++        x3ii_adjust_volume(code == KEY_VOLUMEUP ? 2 : -2);
++        return;
++    }
++
++    if (code == KEY_POWER) {
++        if (g_power_seen && lv_tick_elaps(g_last_power_tick) < X3II_POWER_DEBOUNCE_MS) return;
++        g_power_seen = true;
++        g_last_power_tick = lv_tick_get();
++        bool next_on = !backlight_screen_is_on();
++        x3ii_set_screen_power(next_on);
++        if (next_on) lv_display_trigger_activity(NULL);
++        printf("x3ii_screen: power -> on=%d\n", next_on ? 1 : 0);
++        fflush(stdout);
++        return;
++    }
++
++    lv_display_trigger_activity(NULL);
++    if (!backlight_screen_is_on()) {
++        x3ii_set_screen_power(true);
++        printf("x3ii_screen: wake key=%u\n", (unsigned) code);
++        fflush(stdout);
++        return;
++    }
++
++    printf("x3ii_key: event%d code=%u val=%d\n", dev_idx, (unsigned) code, value);
++    fflush(stdout);
++
++    if (code == KEY_BACK || code == KEY_ESC) {
++        if (gui_shell_quick_drawer_visible()) close_quick_drawer();
++        else nav_pop();
++        return;
++    }
++    if (code == KEY_MENU) {
++        if (gui_shell_quick_drawer_visible()) close_quick_drawer();
++        nav_reset_to_home();
++        return;
++    }
++    if (x3ii_is_now_playing()) {
++        if (code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE) toggle_play_pause();
++        else if (code == KEY_UP || code == KEY_LEFT || code == KEY_PREVIOUSSONG) gui_player_step_manual(-1);
++        else if (code == KEY_DOWN || code == KEY_RIGHT || code == KEY_NEXTSONG) gui_player_step_manual(1);
++        return;
++    }
++    if (code == KEY_UP || code == KEY_LEFT || code == KEY_PREVIOUSSONG) x3ii_step_focus(-1);
++    else if (code == KEY_DOWN || code == KEY_RIGHT || code == KEY_NEXTSONG) x3ii_step_focus(1);
++    else if (code == KEY_ENTER || code == KEY_OK || code == KEY_PLAYPAUSE || code == KEY_SPACE) x3ii_click_focused();
++}
++
++static void x3ii_keypad_read_cb(lv_indev_t * indev, lv_indev_data_t * data) {
++    (void) indev;
++    struct input_event ev;
++    for (int i = 0; i < X3II_MAX_INPUT_FDS; i++) {
++        int fd = g_fds[i];
++        if (fd < 0) continue;
++        while (read(fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
++            if (ev.type == EV_KEY && (ev.value == 1 || ev.value == 2))
++                x3ii_handle_key(i, ev.code, ev.value);
++        }
++    }
++    x3ii_sync_screen_focus();
++    data->key = 0;
++    data->state = LV_INDEV_STATE_RELEASED;
++}
++
++void x3ii_keypad_init(lv_display_t * disp) {
++    int opened = 0;
++    for (int i = 0; i < X3II_MAX_INPUT_FDS; i++) {
++        char path[32];
++        snprintf(path, sizeof(path), "/dev/input/event%d", i);
++        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++        g_fds[i] = fd;
++        if (fd < 0) continue;
++        char name[96] = "unknown";
++        ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
++        printf("x3ii_input: %s fd=%d name=\"%s\"\n", path, fd, name);
++        opened++;
++    }
++    g_group = lv_group_create();
++    lv_group_set_default(g_group);
++    g_indev = lv_indev_create();
++    lv_indev_set_type(g_indev, LV_INDEV_TYPE_KEYPAD);
++    lv_indev_set_read_cb(g_indev, x3ii_keypad_read_cb);
++    lv_indev_set_group(g_indev, g_group);
++    lv_indev_set_display(g_indev, disp);
++    printf("x3ii_keypad_v2: ready (%d input devices)\n", opened);
++    fflush(stdout);
++}
++
++#endif /* BOARD_XDUOO_X3II && !HOST_BUILD */
