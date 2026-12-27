@@ -289,7 +289,7 @@
 +#if defined(BOARD_XDUOO_X3II) && !defined(HOST_BUILD)
 +
 +#include "../../audio/engine/audio.h"
-+#include "../../core/device/board_config.h"
++#include "../../core/system/runtime/board_config.h"
 +#include "../../hardware/indicators/backlight.h"
 +#include "../../ui/application/gui.h"
 +#include "../../ui/player/screen/gui_player.h"
