@@ -1,0 +1,63 @@
+diff --git a/lv_conf.h b/lv_conf.h
+index 1440e08..4e21713 100644
+--- a/lv_conf.h
++++ b/lv_conf.h
+@@ -27,7 +27,7 @@
+  * bounded by how fast the software renderer can push pixels on this CPU
+  * (no GPU), this just stops LVGL from artificially waiting past that. */
+ #if defined(BOARD_XDUOO_X3II)
+-  #define LV_DEF_REFR_PERIOD 33
++  #define LV_DEF_REFR_PERIOD 20
+ #else
+   #define LV_DEF_REFR_PERIOD 16
+ #endif
+@@ -191,7 +191,7 @@ uint32_t gui_anim_ms(uint32_t base_ms); /* src/ui/appearance/gui_theme.c */
+  * drawer's background plus its handful of small icon PNGs), not a
+  * everything-ever-shown cache. */
+ #if defined(BOARD_XDUOO_X3II)
+-  #define LV_CACHE_DEF_SIZE (512 * 1024)
++  #define LV_CACHE_DEF_SIZE (1024 * 1024)
+ #else
+   #define LV_CACHE_DEF_SIZE (4 * 1024 * 1024)
+ #endif
+@@ -203,7 +203,11 @@ uint32_t gui_anim_ms(uint32_t base_ms); /* src/ui/appearance/gui_theme.c */
+  * they are bound. The cost is the path string and a ~40 byte header per entry,
+  * so 32 entries are about 4 KiB; the decoded pixels are still cached by
+  * LV_CACHE_DEF_SIZE above, not here. */
++#if defined(BOARD_XDUOO_X3II)
++#define LV_IMAGE_HEADER_CACHE_DEF_CNT 64
++#else
+ #define LV_IMAGE_HEADER_CACHE_DEF_CNT 32
++#endif
+ 
+ /* Loads a file .bin image whole (into the LV_CACHE_DEF_SIZE cache) instead of
+  * reading it a line at a time. The software renderer cannot scale or rotate a
+diff --git a/src/hardware/input/x3ii_keypad.c b/src/hardware/input/x3ii_keypad.c
+index 78fa757..27a391a 100644
+--- a/src/hardware/input/x3ii_keypad.c
++++ b/src/hardware/input/x3ii_keypad.c
+@@ -356,7 +356,10 @@ static void x3ii_handle_key(int dev_idx, unsigned short code, int value) {
+     if (code == KEY_POWER) { x3ii_handle_power_key(value); return; }
+     if (value == 0) return;
+     bool is_repeat = (value == 2);
+-    if (is_repeat && code != KEY_UP && code != KEY_DOWN && code != KEY_VOLUMEUP && code != KEY_VOLUMEDOWN)
++    if (is_repeat && code != KEY_UP && code != KEY_DOWN &&
++        code != KEY_LEFT && code != KEY_RIGHT &&
++        code != KEY_PREVIOUSSONG && code != KEY_NEXTSONG &&
++        code != KEY_VOLUMEUP && code != KEY_VOLUMEDOWN)
+         return;
+ 
+     if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
+diff --git a/src/ui/assets/assets.c b/src/ui/assets/assets.c
+index f424961..a22f7fd 100644
+--- a/src/ui/assets/assets.c
++++ b/src/ui/assets/assets.c
+@@ -252,7 +252,7 @@ static bool asset_resolve_plain(const char * relative_path, char * out, size_t o
+                 if (!seen && x3ii_miss_n < 40) {
+                     snprintf(x3ii_miss_seen[x3ii_miss_n], sizeof(x3ii_miss_seen[0]), "%s", relative_path);
+                     x3ii_miss_n++;
+-                    fprintf(stderr, "x3ii_icon_miss: %s\n", relative_path);
++                    /* silenced after icon mapping */
+                 }
+             }
+         }
